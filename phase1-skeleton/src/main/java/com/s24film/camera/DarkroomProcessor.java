@@ -199,6 +199,18 @@ final class DarkroomProcessor {
                         outR = cr * 0.6f + (bubbleWave > 0 ? bubbleWave * 180f : 20f);
                         outG = cg * 0.6f + ((float) Math.cos(d * 14.0f) * 120f + 30f);
                         outB = cb * 0.6f + ((float) Math.sin(d * 22.0f) * 200f + 40f);
+                    } else if (p.depthPreset == 14) { // Cymatic Resonance (Acoustic Standing Waves)
+                        float m = 5.0f, n = 3.0f;
+                        float u = ((float) x / w - 0.5f) * 2.0f;
+                        float v = ((float) y / h - 0.5f) * 2.0f;
+                        float wave1 = (float) (Math.cos(m * Math.PI * u * 0.5) * Math.cos(n * Math.PI * v * 0.5));
+                        float wave2 = (float) (Math.cos(n * Math.PI * u * 0.5) * Math.cos(m * Math.PI * v * 0.5));
+                        float chladni = Math.abs(wave1 - wave2);
+                        float nodal = (float) Math.exp(-chladni * 10.0);
+                        float acousticMod = 1.0f + (nodal * 0.4f - 0.15f) * lightTerm;
+                        outR = cr * acousticMod;
+                        outG = cg * acousticMod;
+                        outB = cb * acousticMod * 1.05f;
                     }
 
                     px[i] = 0xFF000000 | (clamp((int) (cr * (1f - mixAmt) + outR * mixAmt)) << 16)

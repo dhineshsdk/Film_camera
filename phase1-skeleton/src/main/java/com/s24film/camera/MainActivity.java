@@ -177,7 +177,8 @@ public class MainActivity extends Activity implements
         "Daguerreotype",
         "Newton Rings",
         "Knife-Edge",
-        "Soap Bubble"
+        "Soap Bubble",
+        "Cymatic Grain"
     };
     private long lastBatteryReadMs = 0;
     private float lastBatteryTempC = 0f;
@@ -737,15 +738,22 @@ public class MainActivity extends Activity implements
         } else if (volumetricMode == 13) {
             preset = 13; // Soap Bubble Iridescence
             mix = 1.0f;
+        } else if (volumetricMode == 14) {
+            preset = 14; // Cymatic Acoustic Emulsion
+            mix = 1.0f;
         } else {
             preset = 0;
             mix = 0.0f;
+        }
+        float lightEvToPass = volLightEv;
+        if (volumetricMode == 14) {
+            lightEvToPass = AudioCymatics.getInstance().getTotalEnergy();
         }
         try {
             VulkanRenderer.nativeSetVolumetricRelight(
                 enabled, preset,
                 volLightX, volLightY, volLightZ,
-                volLightEv, volRimPower, mix, volAmbientEv
+                lightEvToPass, volRimPower, mix, volAmbientEv
             );
         } catch (Throwable t) {
             Log.w("S24Film", "Volumetric relight sync failed: " + t);
@@ -1819,6 +1827,7 @@ public class MainActivity extends Activity implements
         DebugControl.ui = this;
         if (proPanel != null) proPanel.onResume();
         imuTelemetry.start();
+        AudioCymatics.getInstance().start();
         hideSystemUI();
 
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -1845,6 +1854,7 @@ public class MainActivity extends Activity implements
         if (proPanel != null) proPanel.onPause();
         cameraEngine.closeCameraSync(500);
         imuTelemetry.stop();
+        AudioCymatics.getInstance().stop();
     }
 
     @Override

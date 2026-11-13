@@ -549,6 +549,7 @@ private:
     VkPipeline mParticlePipeline = VK_NULL_HANDLE;
     VkPipeline mCollodionPipeline = VK_NULL_HANDLE;
     VkPipeline mWaveOpticsPipeline = VK_NULL_HANDLE;
+    VkPipeline mCymaticPipeline = VK_NULL_HANDLE;
     VolumetricPushConstants mVolumetricPc = {};
     std::atomic<bool> mVolumetricEnabled{false};
     std::vector<float> mLutPayload;          // look LUT kept for print stage recomputes
