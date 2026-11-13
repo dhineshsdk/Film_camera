@@ -14,10 +14,19 @@ final class DarkroomProcessor {
         int rot;    // quarter turns clockwise
         int crop;   // index into CROP_NAMES
 
+        // Volumetric Halide
+        int depthPreset = 0; // 0=None, 1=Amber, 2=Cyan, 3=Aero, 4=Delta, 5=WKW, 6=3D Light, 7=Particles
+        float lightX = 0.5f, lightY = 0.45f, lightZ = 0.35f, lightEv = 1.5f;
+        float rimPower = 2.4f;
+        float depthArtMix = 1.0f;
+
         Params copy() {
             Params p = new Params();
             p.ev = ev; p.contrast = contrast; p.sat = sat; p.warmth = warmth; p.tint = tint;
             p.fade = fade; p.vignette = vignette; p.grain = grain; p.mono = mono; p.rot = rot; p.crop = crop;
+            p.depthPreset = depthPreset;
+            p.lightX = lightX; p.lightY = lightY; p.lightZ = lightZ; p.lightEv = lightEv;
+            p.rimPower = rimPower; p.depthArtMix = depthArtMix;
             return p;
         }
     }
@@ -88,6 +97,71 @@ final class DarkroomProcessor {
                     r += n; gg += n; b += n;
                 }
                 px[i] = 0xFF000000 | (clamp((int) r) << 16) | (clamp((int) gg) << 8) | clamp((int) b);
+            }
+        }
+
+        if (p.depthPreset > 0) {
+            float lx = p.lightX * w, ly = p.lightY * h;
+            float lz = p.lightZ;
+            float lGain = (float) Math.pow(2.0, p.lightEv);
+            float rimPow = p.rimPower;
+            float mixAmt = p.depthArtMix;
+
+            for (int y = 0; y < h; y++) {
+                float vNorm = (float) y / h;
+                for (int x = 0; x < w; x++) {
+                    int i = y * w + x;
+                    int col = px[i];
+                    float cr = (col >> 16) & 255;
+                    float cg = (col >> 8) & 255;
+                    float cb = col & 255;
+                    float lum = (0.2126f * cr + 0.7152f * cg + 0.0722f * cb) / 255.0f;
+                    float d = Math.max(0.0f, Math.min(1.0f, lum * 0.75f + (1.0f - vNorm) * 0.25f));
+
+                    float dx = (x - lx) / w;
+                    float dy = (y - ly) / h;
+                    float dz = d - lz;
+                    float distSq = dx * dx + dy * dy + dz * dz * 4.0f;
+                    float atten = 1.0f / (1.0f + 4.5f * distSq);
+                    float lightTerm = atten * lGain;
+
+                    float outR = cr, outG = cg, outB = cb;
+                    if (p.depthPreset == 1) { // DA-1 Amber
+                        float r0 = d < 0.5f ? (d * 2.0f * 255f) : 255f;
+                        float g0 = d < 0.5f ? (d * 2.0f * 70f) : (70f + (d - 0.5f) * 2.0f * 185f);
+                        float b0 = d > 0.6f ? ((d - 0.6f) * 2.5f * 220f) : 0f;
+                        outR = r0 * lightTerm; outG = g0 * lightTerm; outB = b0 * lightTerm;
+                    } else if (p.depthPreset == 2) { // DA-2 Cyan/Red
+                        float rim = (float) Math.pow(Math.abs(lum - 0.5f) * 2.0f, rimPow);
+                        outR = (255f * lum * lightTerm) + (200f * (1f - d) * rim);
+                        outG = (50f * lum) + (140f * (1f - d));
+                        outB = (30f * lum) + (220f * (1f - d));
+                    } else if (p.depthPreset == 3) { // DA-3 Aerochrome
+                        outR = cr * 0.2f + cg * 1.4f * lightTerm;
+                        outG = cg * 0.4f + cb * 0.2f;
+                        outB = cb * 0.3f + cr * 0.2f;
+                    } else if (p.depthPreset == 4) { // DA-4 Delta 3200
+                        float mono = (float) Math.pow(lum, 1.4f) * 255f * lightTerm;
+                        outR = outG = outB = mono;
+                    } else if (p.depthPreset == 5) { // DA-5 WKW 2046
+                        outR = cr * 1.3f * lightTerm;
+                        outG = cg * 1.1f + 30f * d;
+                        outB = cb * 0.6f + 60f * (1f - d);
+                    } else if (p.depthPreset == 6) { // 3D Point Light
+                        outR = cr * (0.4f + lightTerm * 0.9f);
+                        outG = cg * (0.4f + lightTerm * 0.9f);
+                        outB = cb * (0.4f + lightTerm * 0.85f);
+                    } else if (p.depthPreset == 7) { // Particles
+                        float curl = (float) Math.sin(x * 0.08f + y * 0.08f + d * 6.28f);
+                        outR = cr * (0.8f + curl * 0.3f) + 40f * lightTerm;
+                        outG = cg * (0.8f + curl * 0.3f) + 20f * lightTerm;
+                        outB = cb * (0.8f + curl * 0.3f);
+                    }
+
+                    px[i] = 0xFF000000 | (clamp((int) (cr * (1f - mixAmt) + outR * mixAmt)) << 16)
+                                      | (clamp((int) (cg * (1f - mixAmt) + outG * mixAmt)) << 8)
+                                      | clamp((int) (cb * (1f - mixAmt) + outB * mixAmt));
+                }
             }
         }
         Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);

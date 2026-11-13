@@ -37,6 +37,9 @@ public class EditorActivity extends Activity implements View.OnClickListener,
     static final String EXTRA_PATH = "path";
     private static final int PREVIEW_MAX = 1400;
     private static final String[] PRESET_NAMES = {"Original", "Warm", "Cool", "Faded", "Punchy", "Noir", "Cine"};
+    private static final String[] DEPTH_PRESETS = {
+        "Depth: Off", "DA-1 Amber", "DA-2 Cyan", "DA-3 Aero", "DA-4 Delta", "DA-5 WKW", "3D Light", "Particles"
+    };
     // ev, contrast, sat, warmth, tint, fade, vignette, grain, mono
     private static final float[][] PRESETS = {
         {0, 0, 0, 0, 0, 0, 0, 0, 0},
@@ -47,8 +50,14 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         {0, 0.3f, 0, 0, 0, 0.1f, 0.35f, 0.5f, 1},
         {-0.05f, 0.2f, -0.1f, 0.2f, 0.15f, 0.25f, 0.3f, 0.3f, 0},
     };
-    private static final String[] SLIDERS = {"Exposure", "Contrast", "Saturation", "Warmth", "Tint", "Fade", "Vignette", "Grain"};
-    private static final boolean[] SIGNED = {true, true, true, true, true, false, false, false};
+    private static final String[] SLIDERS = {
+        "Exposure", "Contrast", "Saturation", "Warmth", "Tint", "Fade", "Vignette", "Grain",
+        "3D Light Intensity", "3D Light Depth (Z)", "Rim Silhouette"
+    };
+    private static final boolean[] SIGNED = {
+        true, true, true, true, true, false, false, false,
+        true, false, false
+    };
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -130,6 +139,13 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         presets.addView(pr);
         root.addView(presets);
 
+        HorizontalScrollView depthScroll = new HorizontalScrollView(this);
+        depthScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout dl = new LinearLayout(this);
+        for (int i = 0; i < DEPTH_PRESETS.length; i++) dl.addView(chip(DEPTH_PRESETS[i], 200 + i));
+        depthScroll.addView(dl);
+        root.addView(depthScroll);
+
         HorizontalScrollView tools = new HorizontalScrollView(this);
         tools.setHorizontalScrollBarEnabled(false);
         LinearLayout tl = new LinearLayout(this);
@@ -169,6 +185,11 @@ public class EditorActivity extends Activity implements View.OnClickListener,
     @Override
     public void onClick(View v) {
         int tag = (Integer) v.getTag();
+        if (tag >= 200 && tag < 200 + DEPTH_PRESETS.length) {
+            params.depthPreset = tag - 200;
+            render();
+            return;
+        }
         if (tag < PRESETS.length) {
             applyPreset(PRESETS[tag]);
         } else if (tag == 100) {
@@ -189,6 +210,7 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         } else if (tag == 105) {
             applyPreset(PRESETS[0]);
             params.rot = 0; params.crop = 0;
+            params.depthPreset = 0;
             btnCrop.setText("Crop: Original");
             render();
         }
@@ -196,7 +218,7 @@ public class EditorActivity extends Activity implements View.OnClickListener,
 
     private void applyPreset(float[] p) {
         float[] vals = {p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]};
-        for (int i = 0; i < bars.size(); i++) {
+        for (int i = 0; i < Math.min(bars.size(), vals.length); i++) {
             bars.get(i).setOnSeekBarChangeListener(null);
             bars.get(i).setProgress(SIGNED[i] ? Math.round(100 + vals[i] * 100) : Math.round(vals[i] * 200));
             bars.get(i).setOnSeekBarChangeListener(this);
@@ -215,20 +237,36 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         }
         params.ev = v[0]; params.contrast = v[1]; params.sat = v[2]; params.warmth = v[3];
         params.tint = v[4]; params.fade = v[5]; params.vignette = v[6]; params.grain = v[7];
+        if (v.length > 8) params.lightEv = v[8] * 3.0f;
+        if (v.length > 9) params.lightZ = v[9];
+        if (v.length > 10) params.rimPower = 0.5f + v[10] * 4.5f;
     }
 
     @Override public void onProgressChanged(SeekBar s, int p, boolean user) { if (user) { readSliders(); render(); } }
     @Override public void onStartTrackingTouch(SeekBar s) { }
     @Override public void onStopTrackingTouch(SeekBar s) { }
 
-    /** Hold the picture to compare with the unedited frame. */
+    /** Touch to move the virtual 3D Light, or hold to compare with unedited frame when depth is off. */
     @Override
     public boolean onTouch(View v, MotionEvent e) {
-        if (e.getAction() == MotionEvent.ACTION_DOWN) {
-            generation++;
-            image.setImageBitmap(DarkroomProcessor.geometry(preview, params));
-        } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
-            render();
+        if (params.depthPreset > 0) {
+            if (e.getAction() == MotionEvent.ACTION_DOWN || e.getAction() == MotionEvent.ACTION_MOVE) {
+                float x = e.getX() / Math.max(1f, v.getWidth());
+                float y = e.getY() / Math.max(1f, v.getHeight());
+                params.lightX = Math.max(0.02f, Math.min(0.98f, x));
+                params.lightY = Math.max(0.02f, Math.min(0.98f, y));
+                render();
+                return true;
+            }
+        } else {
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                generation++;
+                image.setImageBitmap(DarkroomProcessor.geometry(preview, params));
+                return true;
+            } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                render();
+                return true;
+            }
         }
         return true;
     }
