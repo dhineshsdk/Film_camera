@@ -170,7 +170,8 @@ public class MainActivity extends Activity implements
         "DA-3: Aero",
         "DA-4: Delta",
         "DA-5: WKW",
-        "3D Light"
+        "3D Light",
+        "Halide Particles"
     };
     private long lastBatteryReadMs = 0;
     private float lastBatteryTempC = 0f;
@@ -694,13 +695,26 @@ public class MainActivity extends Activity implements
     }
 
     private void cycleVolumetricMode() {
-        applyVolumetricMode((volumetricMode + 1) % 7, true);
+        applyVolumetricMode((volumetricMode + 1) % 8, true);
     }
 
     private void syncVolumetricNative() {
         boolean enabled = (volumetricMode > 0);
-        int preset = (volumetricMode >= 1 && volumetricMode <= 5) ? (volumetricMode - 1) : 0;
-        float mix = (volumetricMode == 6) ? 0.0f : volDepthArtMix;
+        int preset;
+        float mix;
+        if (volumetricMode >= 1 && volumetricMode <= 5) {
+            preset = volumetricMode - 1;
+            mix = volDepthArtMix;
+        } else if (volumetricMode == 6) {
+            preset = 5; // 3D Light
+            mix = 0.0f;
+        } else if (volumetricMode == 7) {
+            preset = 6; // Halide Particles
+            mix = 1.0f;
+        } else {
+            preset = 0;
+            mix = 0.0f;
+        }
         try {
             VulkanRenderer.nativeSetVolumetricRelight(
                 enabled, preset,

@@ -1,0 +1,157 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+
+// Wave32 local workgroup: 8x4 = 32 threads matching Samsung Xclipse 940 (RDNA3)
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
+
+// Binding 7: Linear scene-referred ACEScg image (in-place read-modify-write)
+layout(binding = 7, rgba16f) uniform image2D u_aces_inout;
+
+// Binding 22: Sampled CoC/Disparity map (r=signed CoC, g=matte, b=continuous disparity D in [0,1], a=valid)
+layout(binding = 22) uniform sampler2D u_depth_tex;
+
+layout(push_constant) uniform ParticlePushConstants {
+    vec4 lightPos;      // xyz in UV-Depth space [0..1], w = light EV boost
+    vec4 lightColor;    // rgb = linear light color, w = falloff
+    vec4 fogColor;      // rgb = mist color, w = particle size / CoC scale
+    vec4 params;        // x = curlScale (1.0..10.0), y = advectionSpeed, z = particleMix (0..1), w = grainMorphology
+    vec4 modeParams;    // x = preset (0..5), y = time, z = focusPlaneZ0, w = anamorphicStretch
+} pc;
+
+// Deterministic 3D Hash
+vec3 hash33(vec3 p3) {
+    p3 = fract(p3 * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return fract((p3.xxy + p3.yxx) * p3.zyx);
+}
+
+// 3D Value Noise with analytical smooth Hermite interpolation
+float noise3D(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+
+    float n000 = hash33(i + vec3(0.0, 0.0, 0.0)).x;
+    float n100 = hash33(i + vec3(1.0, 0.0, 0.0)).x;
+    float n010 = hash33(i + vec3(0.0, 1.0, 0.0)).x;
+    float n110 = hash33(i + vec3(1.0, 1.0, 0.0)).x;
+    float n001 = hash33(i + vec3(0.0, 0.0, 1.0)).x;
+    float n101 = hash33(i + vec3(1.0, 0.0, 1.0)).x;
+    float n011 = hash33(i + vec3(0.0, 1.0, 1.0)).x;
+    float n111 = hash33(i + vec3(1.0, 1.0, 1.0)).x;
+
+    float nx00 = mix(n000, n100, f.x);
+    float nx10 = mix(n010, n110, f.x);
+    float nx01 = mix(n001, n101, f.x);
+    float nx11 = mix(n011, n111, f.x);
+
+    float nxy0 = mix(nx00, nx10, f.y);
+    float nxy1 = mix(nx01, nx11, f.y);
+
+    return mix(nxy0, nxy1, f.z);
+}
+
+// Vector potential Psi for 3D Curl Noise
+vec3 computeVectorPotential(vec3 p) {
+    float px = noise3D(p + vec3(13.1, 7.3, 19.7));
+    float py = noise3D(p + vec3(31.4, 47.9, 11.2));
+    float pz = noise3D(p + vec3(53.2, 23.5, 37.8));
+    return vec3(px, py, pz);
+}
+
+// Incompressible 3D Curl Noise Velocity Field: v = curl(Psi)
+vec3 computeCurlNoise(vec3 p) {
+    const float eps = 0.035;
+    vec3 dx = vec3(eps, 0.0, 0.0);
+    vec3 dy = vec3(0.0, eps, 0.0);
+    vec3 dz = vec3(0.0, 0.0, eps);
+
+    vec3 psiXp = computeVectorPotential(p + dx);
+    vec3 psiXm = computeVectorPotential(p - dx);
+    vec3 psiYp = computeVectorPotential(p + dy);
+    vec3 psiYm = computeVectorPotential(p - dy);
+    vec3 psiZp = computeVectorPotential(p + dz);
+    vec3 psiZm = computeVectorPotential(p - dz);
+
+    float dPsiZ_dy = (psiYp.z - psiYm.z) / (2.0 * eps);
+    float dPsiY_dz = (psiZp.y - psiZm.y) / (2.0 * eps);
+    float dPsiX_dz = (psiZp.x - psiZm.x) / (2.0 * eps);
+    float dPsiZ_dx = (psiXp.z - psiXm.z) / (2.0 * eps);
+    float dPsiY_dx = (psiXp.y - psiXm.y) / (2.0 * eps);
+    float dPsiX_dy = (psiYp.x - psiYm.x) / (2.0 * eps);
+
+    return vec3(
+        dPsiZ_dy - dPsiY_dz,
+        dPsiX_dz - dPsiZ_dx,
+        dPsiY_dx - dPsiX_dy
+    );
+}
+
+void main() {
+    ivec2 pixelCoord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 imgSize = imageSize(u_aces_inout);
+    if (pixelCoord.x >= imgSize.x || pixelCoord.y >= imgSize.y) return;
+
+    vec2 uv = (vec2(pixelCoord) + 0.5) / vec2(imgSize);
+    vec4 depthSample = textureLod(u_depth_tex, uv, 0.0);
+    float rawDisp = depthSample.b;
+    float matte = depthSample.g;
+    float isValid = depthSample.a;
+
+    // Load original linear scene-referred ACEScg color
+    vec4 origAces = imageLoad(u_aces_inout, pixelCoord);
+    if (isValid < 0.5) {
+        return; // No valid depth data available
+    }
+
+    float t = pc.modeParams.y;
+    float curlScale = pc.params.x > 0.1 ? pc.params.x : 3.5;
+    float speed = pc.params.y > 0.01 ? pc.params.y : 0.45;
+    float mixAmount = clamp(pc.params.z, 0.0, 1.0);
+    float focusZ0 = pc.modeParams.z > 0.01 ? pc.modeParams.z : 0.5;
+
+    // Base 3D Halide particle coordinate: (u, v, D(u,v))
+    vec3 p0 = vec3(uv * 2.0 - 1.0, rawDisp);
+    vec3 timeOffset = vec3(0.0, 0.0, t * speed);
+
+    // 3D Curl-Noise advection displacement
+    vec3 velocity = computeCurlNoise(p0 * curlScale + timeOffset);
+    vec2 advectedUv = uv + velocity.xy * (0.045 * (1.0 + rawDisp * 0.5));
+    advectedUv = clamp(advectedUv, vec2(0.001), vec2(0.999));
+
+    // Sample color at advected coordinate
+    ivec2 advectedCoord = ivec2(advectedUv * vec2(imgSize));
+    vec4 advectedColor = imageLoad(u_aces_inout, advectedCoord);
+
+    // Optical Bokeh & Circle of Confusion Dispersion
+    float deltaZ = abs(rawDisp - focusZ0);
+    float cocRadius = deltaZ * (pc.fogColor.w > 0.1 ? pc.fogColor.w : 6.0);
+
+    // Silver halide crystalline grain cluster modulation
+    vec3 grainHash = hash33(vec3(pixelCoord.xy, floor(t * 24.0)));
+    float grain = grainHash.x * 0.4 + 0.8;
+
+    // Optical blooming when drifting out of focus
+    float bloomFactor = 1.0 / (1.0 + cocRadius * 0.85);
+    vec3 particleColor = advectedColor.rgb * grain;
+
+    // Sensitometric rim glow from virtual 3D point light
+    vec3 lightVec = vec3(pc.lightPos.xy - uv, pc.lightPos.z - rawDisp);
+    float distSq = dot(lightVec, lightVec);
+    float lightAtten = 1.0 / (1.0 + (pc.lightColor.w > 0.1 ? pc.lightColor.w : 4.5) * distSq);
+    float lightGain = exp2(pc.lightPos.w);
+    vec3 relitParticle = particleColor + pc.lightColor.rgb * (lightAtten * lightGain * 0.45);
+
+    // Anamorphic horizontal streak if enabled
+    float anamorphic = pc.modeParams.w;
+    if (anamorphic > 0.1) {
+        vec2 streakUv = uv + vec2((grainHash.y - 0.5) * 0.035 * anamorphic, 0.0);
+        vec4 streakColor = imageLoad(u_aces_inout, ivec2(clamp(streakUv, vec2(0.0), vec2(1.0)) * vec2(imgSize)));
+        relitParticle = mix(relitParticle, streakColor.rgb * vec3(0.4, 0.7, 1.3), 0.35);
+    }
+
+    // Blend advected 3D Halide particle cloud into linear ACEScg output
+    vec3 finalRgb = mix(origAces.rgb, relitParticle, mixAmount * bloomFactor);
+    imageStore(u_aces_inout, pixelCoord, vec4(finalRgb, origAces.a));
+}

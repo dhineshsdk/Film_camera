@@ -6,6 +6,7 @@
 #include "shaders/encode_hlg_spv.h"
 #include "shaders/merge_spv.h"
 #include "shaders/wave32_volumetric_relight_spv.h"
+#include "shaders/wave32_halide_particles_spv.h"
 
 #include <cstdio>
 #include <cstring>
@@ -1153,6 +1154,26 @@ bool VulkanRawPipeline::createDescriptorLayoutAndPipelines() {
             }
             vkDestroyShaderModule(mDevice, volShaderModule, nullptr);
         }
+
+        // Create Halide Particle Cloud compute pipeline (Wave32)
+        VkShaderModuleCreateInfo partSmInfo = {};
+        partSmInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        partSmInfo.codeSize = wave32_halide_particles_spv_size;
+        partSmInfo.pCode = wave32_halide_particles_spv;
+        VkShaderModule partShaderModule = VK_NULL_HANDLE;
+        if (vkCreateShaderModule(mDevice, &partSmInfo, nullptr, &partShaderModule) == VK_SUCCESS) {
+            VkComputePipelineCreateInfo partPipeInfo = {};
+            partPipeInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            partPipeInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            partPipeInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            partPipeInfo.stage.module = partShaderModule;
+            partPipeInfo.stage.pName = "main";
+            partPipeInfo.layout = mVolumetricPipelineLayout;
+            if (vkCreateComputePipelines(mDevice, mPipelineCache, 1, &partPipeInfo, nullptr, &mParticlePipeline) == VK_SUCCESS) {
+                LOGI("Halide Particle Cloud compute pipeline initialized (Wave32)");
+            }
+            vkDestroyShaderModule(mDevice, partShaderModule, nullptr);
+        }
     }
     LOGI("Startup: %u compute pipelines in %.1f ms (pipeline cache %s)", kStageCount,
          std::chrono::duration<float, std::milli>(std::chrono::high_resolution_clock::now() - compileStart).count(),
@@ -1898,6 +1919,7 @@ void VulkanRawPipeline::destroyComputeResources() {
         if (p != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, p, nullptr); p = VK_NULL_HANDLE; }
     }
     if (mVolumetricPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mVolumetricPipeline, nullptr); mVolumetricPipeline = VK_NULL_HANDLE; }
+    if (mParticlePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mParticlePipeline, nullptr); mParticlePipeline = VK_NULL_HANDLE; }
     if (mVolumetricPipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(mDevice, mVolumetricPipelineLayout, nullptr); mVolumetricPipelineLayout = VK_NULL_HANDLE; }
     if (mPipelineCache != VK_NULL_HANDLE) {
         savePipelineCache();   // picks up the video encode pipeline if it was built this session
@@ -3089,30 +3111,34 @@ bool VulkanRawPipeline::masterFinish(const float* disparity, const float* matte,
         if (!submitAndWait(mReadbackCommandBuffer)) { LOGE("Depth upsample failed"); return false; }
         depthUpMs = ms(t0);
 
-        if (mVolumetricEnabled.load() && mVolumetricPipeline != VK_NULL_HANDLE) {
-            auto tVol = std::chrono::high_resolution_clock::now();
-            beginCmd();
-            vkCmdBindPipeline(mReadbackCommandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, mVolumetricPipeline);
-            vkCmdPushConstants(mReadbackCommandBuffer, mVolumetricPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                               sizeof(VolumetricPushConstants), &mVolumetricPc);
-            vkCmdDispatch(mReadbackCommandBuffer, groups(ext.width), groups(ext.height), 1);
-            computeBarrier(mReadbackCommandBuffer);
-
-            // Moonshot: Regenerate pyramid levels so that optical halation bloom blossoms naturally from the virtual light
-            vkCmdBindPipeline(mReadbackCommandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, mPipelines[2]);
-            for (uint32_t L = 1; L <= kPyramidLevels; ++L) {
-                pc.level = L;
-                vkCmdPushConstants(mReadbackCommandBuffer, mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushConstants), &pc);
-                vkCmdDispatch(mReadbackCommandBuffer, groups(mipDim(ext.width, L)), groups(mipDim(ext.height, L)), 1);
+        if (mVolumetricEnabled.load()) {
+            VkPipeline activePipe = (mVolumetricPc.modeParams[0] >= 5.5f) ? mParticlePipeline : mVolumetricPipeline;
+            if (activePipe != VK_NULL_HANDLE) {
+                auto tVol = std::chrono::high_resolution_clock::now();
+                beginCmd();
+                vkCmdBindPipeline(mReadbackCommandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, activePipe);
+                vkCmdPushConstants(mReadbackCommandBuffer, mVolumetricPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                   sizeof(VolumetricPushConstants), &mVolumetricPc);
+                vkCmdDispatch(mReadbackCommandBuffer, groups(ext.width), groups(ext.height), 1);
                 computeBarrier(mReadbackCommandBuffer);
-            }
-            pc.level = 0;
 
-            vkEndCommandBuffer(mReadbackCommandBuffer);
-            if (submitAndWait(mReadbackCommandBuffer)) {
-                LOGI("Volumetric Relight + Pyramid Regen executed in %.2f ms", ms(tVol));
-            } else {
-                LOGE("Volumetric Relight dispatch failed");
+                // Moonshot: Regenerate pyramid levels so that optical halation bloom blossoms naturally from the virtual light
+                vkCmdBindPipeline(mReadbackCommandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, mPipelines[2]);
+                for (uint32_t L = 1; L <= kPyramidLevels; ++L) {
+                    pc.level = L;
+                    vkCmdPushConstants(mReadbackCommandBuffer, mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushConstants), &pc);
+                    vkCmdDispatch(mReadbackCommandBuffer, groups(mipDim(ext.width, L)), groups(mipDim(ext.height, L)), 1);
+                    computeBarrier(mReadbackCommandBuffer);
+                }
+                pc.level = 0;
+
+                vkEndCommandBuffer(mReadbackCommandBuffer);
+                if (submitAndWait(mReadbackCommandBuffer)) {
+                    LOGI("Volumetric %s + Pyramid Regen executed in %.2f ms",
+                         (mVolumetricPc.modeParams[0] >= 5.5f ? "Particle Cloud" : "Relight"), ms(tVol));
+                } else {
+                    LOGE("Volumetric dispatch failed");
+                }
             }
         }
 
