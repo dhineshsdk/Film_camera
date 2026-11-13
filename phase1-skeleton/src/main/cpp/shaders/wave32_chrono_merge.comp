@@ -1,0 +1,103 @@
+#version 450
+#pragma shader_stage(compute)
+
+// =============================================================================
+// S24+ Exynos 2400 (Xclipse 940 AMD RDNA 3) Wave32
+// MOONSHOT V: 4D Chrono-Emulsion & Depth-Selective Spacetime Dilation
+//
+// 1. Depth-Selective Time Dilation delta_t(Z):
+//    - Time does not flow at the same rate across the focal frustum
+//    - Foreground subjects (Z < Z_focus) are pinned to the crisp instantaneous present (t0)
+//    - Background/midground (Z > Z_focus) integrates into long-exposure temporal ribbons
+//
+// 2. Volumetric Stroboscopic Ghosting (Duchamp / Marey Mode):
+//    - Moving subjects cast sequential silver-halide stroboscopic ghost exposures
+//    - Each temporal ghost projects 2.5D volumetric ambient shadows onto background planes
+// =============================================================================
+
+layout(local_size_x = 8, local_size_y = 4) in; // 32 threads = exactly 1 Wave32 subgroup on RDNA3
+
+// Binding 7: Linear scene-referred ACEScg image (in-place read-modify-write)
+layout(binding = 7, rgba16f) uniform image2D u_aces_inout;
+
+// Binding 22: Sampled CoC/Disparity map (r=signed CoC, g=matte, b=continuous disparity D in [0,1], a=valid)
+layout(binding = 22) uniform sampler2D u_depth_tex;
+
+layout(push_constant) uniform ChronoPushConstants {
+    vec4 u_lightPos;     // xy: focal center [0..1], z: focus depth Z0, w: time dilation delta_t
+    vec4 u_lightColor;   // rgb: stroboscopic ghost tint, w: temporal streak length
+    vec4 u_fogColor;     // xy: resolution, z: stroboscopic pulse count (e.g. 5.0), w: ghost falloff
+    vec4 u_params;       // x: temporal trail blur sigma, y: volumetric shadow intensity, z: chrono mix, w: unused
+    vec4 u_modeParams;   // x: preset (16=4D Chrono-Emulsion), y: time, zw: unused
+} pc;
+
+const float PI = 3.14159265358979323846;
+
+void main() {
+    ivec2 imgDim = imageSize(u_aces_inout);
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= imgDim.x || coord.y >= imgDim.y) {
+        return;
+    }
+
+    vec2 res = vec2(imgDim);
+    vec2 uv = (vec2(coord) + 0.5) / res;
+    vec4 sceneColor = imageLoad(u_aces_inout, coord);
+    vec3 linearRgb = max(vec3(0.0), sceneColor.rgb);
+
+    float d = texture(u_depth_tex, uv).b;
+
+    // -------------------------------------------------------------------------
+    // 1. Depth-Selective Time Dilation Factor tau(Z)
+    // -------------------------------------------------------------------------
+    // Foreground (d near 1.0) is pinned to instantaneous t0
+    // Background (d near 0.0) undergoes strong temporal streak dilation
+    float zFocus = (pc.u_lightPos.z > 0.0) ? pc.u_lightPos.z : 0.5;
+    float timeDilation = clamp(1.0 - (d / max(0.01, zFocus * 1.5)), 0.0, 1.0);
+
+    // -------------------------------------------------------------------------
+    // 2. Volumetric Stroboscopic Motion Trails (Duchamp / Marey Ghosts)
+    // -------------------------------------------------------------------------
+    float pulses = (pc.u_fogColor.z > 1.0) ? floor(pc.u_fogColor.z) : 5.0;
+    float streakLen = (pc.u_lightColor.w > 0.0) ? pc.u_lightColor.w : 0.04;
+    float shadowIntensity = (pc.u_params.y > 0.0) ? pc.u_params.y : 0.65;
+
+    vec3 stroboscopicAccum = vec3(0.0);
+    float totalWeight = 0.0;
+
+    // Temporal advection vector based on screen-space motion or directional flow
+    vec2 motionDir = normalize(uv - pc.u_lightPos.xy + vec2(1e-4));
+    float motionDist = length(uv - pc.u_lightPos.xy);
+
+    for (float k = 1.0; k <= 5.0; k += 1.0) {
+        if (k > pulses) break;
+
+        // Temporal offset for past stroboscopic pulse k
+        float dt = k / pulses;
+        vec2 ghostUv = uv - motionDir * (dt * streakLen * timeDilation * motionDist);
+        ghostUv = clamp(ghostUv, vec2(0.0), vec2(1.0));
+
+        ivec2 ghostCoord = ivec2(ghostUv * res);
+        vec3 ghostColor = imageLoad(u_aces_inout, ghostCoord).rgb;
+        float ghostDepth = texture(u_depth_tex, ghostUv).b;
+
+        // Weight decays exponentially with temporal age
+        float ghostWeight = exp(-dt * 2.2);
+
+        // 2.5D Volumetric Shadow Projection: if ghost is in front of current pixel, it casts a shadow!
+        float shadowFactor = (ghostDepth > d + 0.05) ? (1.0 - shadowIntensity * ghostWeight) : 1.0;
+
+        stroboscopicAccum += ghostColor * ghostWeight * shadowFactor;
+        totalWeight += ghostWeight;
+    }
+
+    vec3 blendedGhost = (totalWeight > 0.0) ? (stroboscopicAccum / totalWeight) : linearRgb;
+
+    // Foreground retains 100% instantaneous sharpness, background gains stroboscopic time trails
+    vec3 chronoRgb = mix(linearRgb, blendedGhost, timeDilation * 0.85);
+
+    float mixAmt = (pc.u_params.z > 0.0) ? pc.u_params.z : 1.0;
+    vec3 finalRgb = mix(linearRgb, chronoRgb, mixAmt);
+
+    imageStore(u_aces_inout, coord, vec4(finalRgb, sceneColor.a));
+}
