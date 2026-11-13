@@ -5,6 +5,7 @@
 #include "shaders/demosaic_spv.h"
 #include "shaders/encode_hlg_spv.h"
 #include "shaders/merge_spv.h"
+#include "shaders/wave32_volumetric_relight_spv.h"
 
 #include <cstdio>
 #include <cstring>
@@ -1119,6 +1120,40 @@ bool VulkanRawPipeline::createDescriptorLayoutAndPipelines() {
             return false;
         }
     }
+
+    // Volumetric Halide 2.5D relighting compute pipeline
+    VkPushConstantRange volPcr = {};
+    volPcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    volPcr.offset = 0;
+    volPcr.size = sizeof(VolumetricPushConstants);
+
+    VkPipelineLayoutCreateInfo volPipeLayoutInfo = {};
+    volPipeLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    volPipeLayoutInfo.setLayoutCount = 1;
+    volPipeLayoutInfo.pSetLayouts = &mDescriptorSetLayout;
+    volPipeLayoutInfo.pushConstantRangeCount = 1;
+    volPipeLayoutInfo.pPushConstantRanges = &volPcr;
+    if (vkCreatePipelineLayout(mDevice, &volPipeLayoutInfo, nullptr, &mVolumetricPipelineLayout) == VK_SUCCESS) {
+        VkShaderModuleCreateInfo volSmInfo = {};
+        volSmInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        volSmInfo.codeSize = wave32_volumetric_relight_spv_size;
+        volSmInfo.pCode = wave32_volumetric_relight_spv;
+
+        VkShaderModule volShaderModule = VK_NULL_HANDLE;
+        if (vkCreateShaderModule(mDevice, &volSmInfo, nullptr, &volShaderModule) == VK_SUCCESS) {
+            VkComputePipelineCreateInfo volPipeInfo = {};
+            volPipeInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            volPipeInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            volPipeInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            volPipeInfo.stage.module = volShaderModule;
+            volPipeInfo.stage.pName = "main";
+            volPipeInfo.layout = mVolumetricPipelineLayout;
+            if (vkCreateComputePipelines(mDevice, mPipelineCache, 1, &volPipeInfo, nullptr, &mVolumetricPipeline) == VK_SUCCESS) {
+                LOGI("Volumetric Halide compute pipeline initialized (Wave32)");
+            }
+            vkDestroyShaderModule(mDevice, volShaderModule, nullptr);
+        }
+    }
     LOGI("Startup: %u compute pipelines in %.1f ms (pipeline cache %s)", kStageCount,
          std::chrono::duration<float, std::milli>(std::chrono::high_resolution_clock::now() - compileStart).count(),
          mPipelineCacheSavedBytes > 0 ? "warm" : "cold");
@@ -1695,7 +1730,7 @@ bool VulkanRawPipeline::createTargets(FrameTargets& t, VkExtent2D extent, bool m
     if (!createImage(t.storageRgba16, VK_FORMAT_R16G16B16A16_SFLOAT, rgba16Extent.width, rgba16Extent.height, 1, rw)) return false;
 
     VkExtent2D cocExtent = master ? extent : VkExtent2D{1, 1};
-    if (!createImage(t.cocMap, VK_FORMAT_R32G32_SFLOAT, cocExtent.width, cocExtent.height, 1, rw)) return false;
+    if (!createImage(t.cocMap, VK_FORMAT_R32G32B32A32_SFLOAT, cocExtent.width, cocExtent.height, 1, rw)) return false;
     if (!createBuffer(sizeof(DepthParamsUbo), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                       t.depthUbo, t.depthUboMemory, &t.depthUboMapped)) return false;
@@ -1862,6 +1897,8 @@ void VulkanRawPipeline::destroyComputeResources() {
     for (auto& p : mPipelines) {
         if (p != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, p, nullptr); p = VK_NULL_HANDLE; }
     }
+    if (mVolumetricPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mVolumetricPipeline, nullptr); mVolumetricPipeline = VK_NULL_HANDLE; }
+    if (mVolumetricPipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(mDevice, mVolumetricPipelineLayout, nullptr); mVolumetricPipelineLayout = VK_NULL_HANDLE; }
     if (mPipelineCache != VK_NULL_HANDLE) {
         savePipelineCache();   // picks up the video encode pipeline if it was built this session
         vkDestroyPipelineCache(mDevice, mPipelineCache, nullptr);
@@ -2851,8 +2888,8 @@ void VulkanRawPipeline::fillDepthParams(FrameTargets& t, bool enable, float focu
         if (mPendingLens == kSuper70LensIndex) fNum *= kDepthSensorLongMm / kSuper70GateLongMm;
         const float rInf = depthInfinityRadiusPx(fNum, mPendingDiopters, outLong);
         const FrameParamsUbo* fp = static_cast<const FrameParamsUbo*>(t.uboMapped);
-        u.a[0] = 1.0f;
-        u.a[1] = rInf;
+        u.a[0] = mPortraitMode.load() ? 1.0f : 0.0f;
+        u.a[1] = mPortraitMode.load() ? rInf : 0.0f;
         u.a[2] = focusDisp;
         u.a[3] = std::max(0.8f * outLong / 1024.0f, 0.05f * rInf);
         u.b[0] = kDepthMaxCocFrac * outLong;
@@ -3051,6 +3088,33 @@ bool VulkanRawPipeline::masterFinish(const float* disparity, const float* matte,
         vkEndCommandBuffer(mReadbackCommandBuffer);
         if (!submitAndWait(mReadbackCommandBuffer)) { LOGE("Depth upsample failed"); return false; }
         depthUpMs = ms(t0);
+
+        if (mVolumetricEnabled.load() && mVolumetricPipeline != VK_NULL_HANDLE) {
+            auto tVol = std::chrono::high_resolution_clock::now();
+            beginCmd();
+            vkCmdBindPipeline(mReadbackCommandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, mVolumetricPipeline);
+            vkCmdPushConstants(mReadbackCommandBuffer, mVolumetricPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                               sizeof(VolumetricPushConstants), &mVolumetricPc);
+            vkCmdDispatch(mReadbackCommandBuffer, groups(ext.width), groups(ext.height), 1);
+            computeBarrier(mReadbackCommandBuffer);
+
+            // Moonshot: Regenerate pyramid levels so that optical halation bloom blossoms naturally from the virtual light
+            vkCmdBindPipeline(mReadbackCommandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, mPipelines[2]);
+            for (uint32_t L = 1; L <= kPyramidLevels; ++L) {
+                pc.level = L;
+                vkCmdPushConstants(mReadbackCommandBuffer, mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushConstants), &pc);
+                vkCmdDispatch(mReadbackCommandBuffer, groups(mipDim(ext.width, L)), groups(mipDim(ext.height, L)), 1);
+                computeBarrier(mReadbackCommandBuffer);
+            }
+            pc.level = 0;
+
+            vkEndCommandBuffer(mReadbackCommandBuffer);
+            if (submitAndWait(mReadbackCommandBuffer)) {
+                LOGI("Volumetric Relight + Pyramid Regen executed in %.2f ms", ms(tVol));
+            } else {
+                LOGE("Volumetric Relight dispatch failed");
+            }
+        }
 
         // BOKEH in horizontal bands, each its own submit: the live viewfinder renders in between.
         t0 = std::chrono::high_resolution_clock::now();
@@ -3966,6 +4030,18 @@ Java_com_s24film_camera_VulkanRenderer_nativeSetAdjacency(JNIEnv* /*env*/, jobje
 JNIEXPORT jint JNICALL
 Java_com_s24film_camera_VulkanRenderer_nativeStackAddFromRing(JNIEnv* /*env*/, jobject /*thiz*/) {
     return gPipeline ? gPipeline->stackAddFromRing() : -1;
+}
+
+JNIEXPORT void JNICALL
+Java_com_s24film_camera_VulkanRenderer_nativeSetVolumetricRelight(
+    JNIEnv* /*env*/, jobject /*thiz*/, jboolean enable, jint preset,
+    jfloat lightX, jfloat lightY, jfloat lightZ,
+    jfloat lightEv, jfloat rimPower, jfloat depthArtMix, jfloat ambientEv)
+{
+    if (gPipeline) {
+        gPipeline->setVolumetricRelight(enable == JNI_TRUE, preset, lightX, lightY, lightZ,
+                                        lightEv, rimPower, depthArtMix, ambientEv);
+    }
 }
 
 } // extern "C"

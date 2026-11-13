@@ -1,0 +1,141 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+
+// Wave32 local workgroup: 8x4 = 32 threads matching Samsung Xclipse 940 (RDNA3)
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
+
+// Bindings matching S24Film descriptor layout:
+// Binding 7: Linear scene-referred ACEScg image (in-place read-modify-write)
+layout(binding = 7, rgba16f) uniform image2D u_aces_inout;
+
+// Binding 22: Sampled CoC/Disparity map (r=signed CoC, g=matte, b=continuous disparity D in [0,1], a=valid)
+layout(binding = 22) uniform sampler2D u_depth_tex;
+
+layout(push_constant) uniform VolumetricPushConstants {
+    vec4 lightPos;      // xyz in UV-Depth space [0..1], w = light EV boost (-6.0 .. +6.0)
+    vec4 lightColor;    // rgb = linear light color, w = inverse square falloff kd
+    vec4 fogColor;      // rgb = linear mist color, w = optical fog density sigma
+    vec4 params;        // x = relief scale sz (8.0..30.0), y = rimPower (1.0..6.0), z = depthArtMix (0..1), w = grain
+    vec4 modeParams;    // x = depthArtPreset (0:Amber, 1:Cyan/Red, 2:Aerochrome, 3:Delta3200, 4:WKW), y = time, z = ambientEV, w = rimCut
+} pc;
+
+// Deterministic hash for photochemical halide grain injection
+float hash13(vec3 p3) {
+    p3 = fract(p3 * 0.1031);
+    p3 += dot(p3, p3.zyx + 31.32);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+// 3x3 Scharr filter on continuous disparity D(u,v)
+vec3 computeSurfaceNormal(vec2 uv, vec2 invSize) {
+    float tl = textureLod(u_depth_tex, uv + vec2(-1.0, -1.0) * invSize, 0.0).b;
+    float l  = textureLod(u_depth_tex, uv + vec2(-1.0,  0.0) * invSize, 0.0).b;
+    float bl = textureLod(u_depth_tex, uv + vec2(-1.0,  1.0) * invSize, 0.0).b;
+    float t  = textureLod(u_depth_tex, uv + vec2( 0.0, -1.0) * invSize, 0.0).b;
+    float b  = textureLod(u_depth_tex, uv + vec2( 0.0,  1.0) * invSize, 0.0).b;
+    float tr = textureLod(u_depth_tex, uv + vec2( 1.0, -1.0) * invSize, 0.0).b;
+    float r  = textureLod(u_depth_tex, uv + vec2( 1.0,  0.0) * invSize, 0.0).b;
+    float br = textureLod(u_depth_tex, uv + vec2( 1.0,  1.0) * invSize, 0.0).b;
+
+    float dX = (3.0 * tr + 10.0 * r + 3.0 * br) - (3.0 * tl + 10.0 * l + 3.0 * bl);
+    float dY = (3.0 * bl + 10.0 * b + 3.0 * br) - (3.0 * tl + 10.0 * t + 3.0 * tr);
+
+    float relief = pc.params.x > 0.1 ? pc.params.x : 18.0;
+    return normalize(vec3(-dX * relief, -dY * relief, 1.0));
+}
+
+// Procedural 1D Gradient Evaluation for Photochemical Depth Art
+vec3 evaluateDepthArtLUT(float d, int preset) {
+    d = clamp(d, 0.0, 1.0);
+    if (preset == 0) {
+        // DA_01: Solarized Amber (Deep Oxide Black -> Cadmium Orange -> Overexposed Yellow)
+        vec3 c0 = vec3(0.05, 0.008, 0.0);
+        vec3 c1 = vec3(1.0, 0.27, 0.0);
+        vec3 c2 = vec3(3.5, 3.2, 1.2);
+        return d < 0.5 ? mix(c0, c1, d * 2.0) : mix(c1, c2, (d - 0.5) * 2.0);
+    } else if (preset == 1) {
+        // DA_02: Cyan Mist & Crimson Core (Glacial Cyan Fog -> Deep Obsidian -> Glowing Vermilion)
+        vec3 c0 = vec3(0.25, 0.45, 0.55);
+        vec3 c1 = vec3(0.02, 0.03, 0.05);
+        vec3 c2 = vec3(2.5, 0.15, 0.08);
+        return d < 0.4 ? mix(c0, c1, d / 0.4) : mix(c1, c2, (d - 0.4) / 0.6);
+    } else if (preset == 2) {
+        // DA_03: Kodak Aerochrome III (Prussian Blue -> Magenta Foliage -> Crimson IR)
+        vec3 c0 = vec3(0.04, 0.10, 0.20);
+        vec3 c1 = vec3(0.72, 0.11, 0.45);
+        vec3 c2 = vec3(2.8, 0.12, 0.26);
+        return d < 0.5 ? mix(c0, c1, d * 2.0) : mix(c1, c2, (d - 0.5) * 2.0);
+    } else if (preset == 3) {
+        // DA_04: Ilford Delta 3200 Zone Silhouette (Silver Gelatin Black -> Charcoal -> Metallic Silver)
+        vec3 c0 = vec3(0.01);
+        vec3 c1 = vec3(0.25);
+        vec3 c2 = vec3(3.8);
+        return d < 0.5 ? mix(c0, c1, d * 2.0) : mix(c1, c2, (d - 0.5) * 2.0);
+    } else {
+        // DA_05: Wong Kar-wai Neon Split (Sodium Vapor Green -> Amber Tungsten -> Hot Crimson Neon)
+        vec3 c0 = vec3(0.06, 0.22, 0.15);
+        vec3 c1 = vec3(0.83, 0.41, 0.12);
+        vec3 c2 = vec3(2.6, 0.10, 0.30);
+        return d < 0.5 ? mix(c0, c1, d * 2.0) : mix(c1, c2, (d - 0.5) * 2.0);
+    }
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dims = imageSize(u_aces_inout);
+    if (px.x >= dims.x || px.y >= dims.y) return;
+
+    vec2 invSize = 1.0 / vec2(dims);
+    vec2 uv = (vec2(px) + 0.5) * invSize;
+
+    vec3 rawAlbedo = imageLoad(u_aces_inout, px).rgb;
+    vec4 depthSample = textureLod(u_depth_tex, uv, 0.0);
+    float depth = depthSample.b; // Continuous disparity [0..1], 1=near, 0=far
+
+    // 1. Surface normal & 3D pseudo-world position
+    vec3 N = computeSurfaceNormal(uv, invSize);
+    vec3 fragPos = vec3(uv, depth);
+    vec3 V = vec3(0.0, 0.0, 1.0); // Orthographic screen-space view vector
+
+    // 2. 3D Volumetric Point Light calculation
+    vec3 L_vec = pc.lightPos.xyz - fragPos;
+    float distSq = dot(L_vec, L_vec);
+    vec3 L = normalize(L_vec);
+    float kd = pc.lightColor.w > 0.0 ? pc.lightColor.w : 4.5;
+    float attenuation = 1.0 / (1.0 + kd * distSq);
+    float NdotL = max(dot(N, L), 0.0);
+
+    // 3. Grazing-Angle Rim Shadow / Core Glow Mask
+    float NdotV = max(dot(N, V), 0.0);
+    float rimGamma = pc.params.y > 0.1 ? pc.params.y : 3.0;
+    float rimCut = pc.modeParams.w > 0.0 ? pc.modeParams.w : 0.05;
+    float coreMask = smoothstep(rimCut, 1.0, pow(NdotV, rimGamma));
+
+    // 4. Ambient Dimmer & Light Injection in Scene-Referred Linear Space
+    float ambientMult = pow(2.0, pc.modeParams.z); // pc.modeParams.z = ambientEV (-6..0)
+    vec3 ambientC = rawAlbedo * ambientMult;
+    float lightIntensity = pow(2.0, pc.lightPos.w) * 2.5; // pc.lightPos.w = light EV
+    vec3 directLit = rawAlbedo * (NdotL * attenuation * pc.lightColor.rgb * lightIntensity) * coreMask;
+
+    // 5. Mode A (Linear Photon Relighting) vs Mode B (Pure Depth Art)
+    float depthArtMix = clamp(pc.params.z, 0.0, 1.0);
+    int preset = int(pc.modeParams.x);
+    vec3 depthArtColor = evaluateDepthArtLUT(depth * coreMask, preset);
+
+    // Preserve high-frequency tactile texture even in pure depth art
+    float lumaRaw = dot(rawAlbedo, vec3(0.2126, 0.7152, 0.0722));
+    vec3 baseComposite = mix(ambientC + directLit, depthArtColor * (0.8 + 0.4 * lumaRaw), depthArtMix);
+
+    // 6. Beer-Lambert Volumetric Z-Fog
+    float sigmaFog = pc.fogColor.w > 0.0 ? pc.fogColor.w : 1.8;
+    float fogFactor = exp(-sigmaFog * pow(max(1.0 - depth, 0.0), 2.0));
+    vec3 finalColor = mix(pc.fogColor.rgb, baseComposite, clamp(fogFactor, 0.0, 1.0));
+
+    // 7. Photochemical Halide Grain Injection
+    float grainStrength = pc.params.w > 0.0 ? pc.params.w : 0.08;
+    float noise = (hash13(vec3(vec2(px), pc.modeParams.y * 60.0)) - 0.5) * 2.0;
+    finalColor += finalColor * noise * grainStrength;
+
+    imageStore(u_aces_inout, px, vec4(max(finalColor, vec3(0.0)), 1.0));
+}

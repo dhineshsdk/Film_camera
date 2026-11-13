@@ -26,6 +26,7 @@ public class ViewfinderHud extends View {
         float currentEv();
         void onEvDrag(float stops);
         void onPinchLens(int dir);
+        void onLightMoved(float u, float v, float z);
     }
 
     private static final int ACCENT = 0xFFFFC845;
@@ -43,6 +44,16 @@ public class ViewfinderHud extends View {
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint big = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    // Volumetric Halide 3D Light Gizmo state
+    private boolean volumetricOn = false;
+    private float lightU = 0.5f, lightV = 0.45f, lightZ = 0.35f;
+    private float lightEv = 1.5f;
+    private String volumetricLabel = "";
+    private final Paint lightOrb = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint lightRays = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint lightText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private int lastZTick = 35;
 
     // gesture state
     private float downX, downY, startEv, pinchDist;
@@ -68,6 +79,29 @@ public class ViewfinderHud extends View {
         big.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
         big.setColor(0xFFFFFFFF);
         big.setShadowLayer(8 * d, 0, 0, 0x99000000);
+
+        lightOrb.setStyle(Paint.Style.STROKE);
+        lightOrb.setStrokeWidth(2.0f * d);
+        lightOrb.setColor(0xFFFFD54F);
+
+        lightRays.setStyle(Paint.Style.STROKE);
+        lightRays.setStrokeWidth(1.2f * d);
+        lightRays.setColor(0xCCFFD54F);
+
+        lightText.setTextSize(11 * d);
+        lightText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        lightText.setColor(0xFFFFFFFF);
+        lightText.setShadowLayer(4 * d, 0, 0, 0xCC000000);
+    }
+
+    public void setVolumetricState(boolean on, float u, float v, float z, float ev, String label) {
+        this.volumetricOn = on;
+        this.lightU = u;
+        this.lightV = v;
+        this.lightZ = z;
+        this.lightEv = ev;
+        this.volumetricLabel = label != null ? label : "";
+        invalidate();
     }
 
     void setGrid(boolean on) { grid = on; invalidate(); }
@@ -112,6 +146,29 @@ public class ViewfinderHud extends View {
                     return true;
                 }
                 if (pinching || pinchUsed) return true;
+
+                if (volumetricOn) {
+                    float w = Math.max(1f, getWidth());
+                    float top = holeTop(), bot = holeBottom();
+                    float vh = Math.max(1f, bot - top);
+                    if (e.getPointerCount() >= 2) {
+                        float dyPinch = e.getY() - downY;
+                        lightZ = Math.max(0.05f, Math.min(0.95f, lightZ - dyPinch / (300f * d)));
+                        downY = e.getY();
+                        int zTick = Math.round(lightZ * 20f);
+                        if (zTick != lastZTick) {
+                            lastZTick = zTick;
+                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        }
+                    } else {
+                        lightU = Math.max(0.05f, Math.min(0.95f, e.getX() / w));
+                        lightV = Math.max(0.05f, Math.min(0.95f, (e.getY() - top) / vh));
+                    }
+                    if (host != null) host.onLightMoved(lightU, lightV, lightZ);
+                    postInvalidateOnAnimation();
+                    return true;
+                }
+
                 float dy = e.getY() - downY;
                 if (!dragging && Math.abs(dy) > 14 * d && Math.abs(dy) > Math.abs(e.getX() - downX)) {
                     dragging = true;
@@ -137,6 +194,17 @@ public class ViewfinderHud extends View {
                 }
                 return true;
             case MotionEvent.ACTION_UP:
+                if (tracking && volumetricOn) {
+                    float w = Math.max(1f, getWidth());
+                    float top = holeTop(), bot = holeBottom();
+                    float vh = Math.max(1f, bot - top);
+                    lightU = Math.max(0.05f, Math.min(0.95f, e.getX() / w));
+                    lightV = Math.max(0.05f, Math.min(0.95f, (e.getY() - top) / vh));
+                    if (host != null) host.onLightMoved(lightU, lightV, lightZ);
+                    postInvalidateOnAnimation();
+                    tracking = dragging = pinching = false;
+                    return true;
+                }
                 if (tracking && !dragging && !pinching && !pinchUsed) {
                     ringX = e.getX();
                     ringY = e.getY();
@@ -210,6 +278,42 @@ public class ViewfinderHud extends View {
         if (countdown > 0) {
             float cy = (top + bot) / 2f - (big.descent() + big.ascent()) / 2f;
             c.drawText(Integer.toString(countdown), w / 2f, cy, big);
+        }
+
+        if (volumetricOn) {
+            float vh = bot - top;
+            float cx = lightU * w;
+            float cy = top + lightV * vh;
+            // Radius expands when light is close in Z (low Z = near camera), shrinks when deep
+            float haloR = (22f + (1.0f - lightZ) * 22f) * d;
+
+            // Halo outer ring
+            lightOrb.setColor(0xFFFFD54F);
+            lightOrb.setAlpha(200);
+            c.drawCircle(cx, cy, haloR, lightOrb);
+
+            // Inner core
+            lightOrb.setColor(0xFFFFFFFF);
+            lightOrb.setAlpha(240);
+            c.drawCircle(cx, cy, 3.5f * d, lightOrb);
+
+            // 4 directional light rays
+            for (int k = 0; k < 4; k++) {
+                double a = Math.PI * k / 2.0;
+                float r0 = haloR + 2f * d, r1 = haloR + 8f * d;
+                c.drawLine(cx + (float) Math.cos(a) * r0, cy + (float) Math.sin(a) * r0,
+                           cx + (float) Math.cos(a) * r1, cy + (float) Math.sin(a) * r1, lightRays);
+            }
+
+            // HUD Label
+            boolean left = cx > w - 120 * d;
+            lightText.setTextAlign(left ? Paint.Align.RIGHT : Paint.Align.LEFT);
+            float tx = left ? cx - haloR - 8 * d : cx + haloR + 8 * d;
+            String posText = String.format(Locale.US, "3D LIGHT  Z:%.2f", lightZ);
+            c.drawText(posText, tx, cy - 2 * d, lightText);
+            if (!volumetricLabel.isEmpty()) {
+                c.drawText(volumetricLabel, tx, cy + 12 * d, lightText);
+            }
         }
     }
 }

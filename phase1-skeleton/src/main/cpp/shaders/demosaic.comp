@@ -123,7 +123,7 @@ layout(binding = 17, rgba16f) writeonly uniform image2D u_out_rgba16;  // live v
 layout(std430, binding = 20) readonly buffer DepthBuffer {
     float u_depth[];
 };
-layout(binding = 21, rg32f) writeonly uniform image2D u_coc_out;   // r = signed CoC radius in output px (+ near, - far), g = subject matte
+layout(binding = 21, rgba32f) writeonly uniform image2D u_coc_out;   // r = signed CoC radius (+ near, - far), g = subject matte, b = continuous disparity [0..1], a = valid
 layout(binding = 22) uniform sampler2D u_coc_tex;
 
 layout(std140, binding = 23) uniform DepthParams {
@@ -721,7 +721,8 @@ void stageDepth() {
     // blur grows with |disparity - focus| elsewhere. No hard cut-out: hair edges blend.
     float matte = clamp(mnum / max(den, 1e-8), 0.0, 1.0);
     matte = smoothstep(0.08, 0.92, matte);
-    imageStore(u_coc_out, p, vec4(depthCoc(num / max(den, 1e-8)) * (1.0 - matte), matte, 0.0, 0.0));
+    float disp = clamp(num / max(den, 1e-8), 0.0, 1.0);
+    imageStore(u_coc_out, p, vec4(depthCoc(disp) * (1.0 - matte), matte, disp, 1.0));
 }
 
 // Radius of the (unit-circumradius) iris polygon along direction th; the gather region is the

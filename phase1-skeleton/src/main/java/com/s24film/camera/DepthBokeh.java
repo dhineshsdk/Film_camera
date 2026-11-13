@@ -41,6 +41,14 @@ final class DepthBokeh {
     static volatile boolean enabled = true;
     /** Portrait mode (UI chip, adb --es cmd portrait --ez on true): depth blur is opt-in; the aperture dial sets its strength. */
     static volatile boolean portrait = false;
+    /** Volumetric Halide: 2.5D Photochemical Relighting & Depth-Art. Requires AI depth estimation. */
+    static volatile boolean volumetricActive = false;
+
+    static void setVolumetricActive(boolean on) {
+        volumetricActive = on;
+        DepthBokeh d = instance;
+        if (on && d != null) d.warmUp();
+    }
 
     /** Portrait off means no out-of-focus blur anywhere: depth bokeh, Super 70mm bokeh and lens swirl. */
     static void setPortrait(boolean on) {
@@ -107,7 +115,7 @@ final class DepthBokeh {
     DepthBokeh(Context context) {
         this.context = context.getApplicationContext();
         instance = this;
-        if (portrait) warmUp();
+        if (portrait || volumetricActive) warmUp();
     }
 
     private void warmUp() {
@@ -167,7 +175,7 @@ final class DepthBokeh {
             new Handler(Looper.getMainLooper()).post(new RejectTask(callback));
             return true;
         }
-        if (!enabled || !portrait || unavailable) return false;
+        if (!enabled || (!portrait && !volumetricActive) || unavailable) return false;
         busy.set(true);
         byte[] rgb = null;
         try {

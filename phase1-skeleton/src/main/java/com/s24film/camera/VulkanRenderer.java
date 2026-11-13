@@ -103,4 +103,8 @@ public class VulkanRenderer {
     public static native void nativeSetFrameBorder(int style);
     public static native void nativeSetAgeing(float amount);
     public static native void nativeSetLightLeak(float amount);
+    public static native void nativeSetVolumetricRelight(
+        boolean enable, int preset, float lightX, float lightY, float lightZ,
+        float lightEv, float rimPower, float depthArtMix, float ambientEv
+    );
 }

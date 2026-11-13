@@ -13,6 +13,7 @@ import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -148,6 +149,29 @@ public class MainActivity extends Activity implements
     private boolean gridOn = false;
     private boolean soundsOn = true;
     private String lastReadout = "";
+
+    // Volumetric Halide & Depth Art
+    private Button btnVolumetric;
+    private Button btnVolOff, btnVolDa1, btnVolDa2, btnVolDa3, btnVolDa4, btnVolDa5, btnVolRelight;
+    private TextView tvVolLightEvLabel, tvVolLightZLabel, tvVolRimLabel, tvVolMixLabel;
+    private SeekBar seekVolLightEv, seekVolLightZ, seekVolRim, seekVolMix;
+
+    private int volumetricMode = 0; // 0=Off, 1=DA1 Amber, 2=DA2 Cyan, 3=DA3 Aero, 4=DA4 Delta, 5=DA5 WKW, 6=3D Relight
+    private float volLightX = 0.5f, volLightY = 0.45f, volLightZ = 0.35f;
+    private float volLightEv = 1.5f;
+    private float volRimPower = 1.2f;
+    private float volDepthArtMix = 1.0f;
+    private float volAmbientEv = -1.5f;
+
+    private static final String[] VOL_MODE_LABELS = {
+        "Depth: Off",
+        "DA-1: Amber",
+        "DA-2: Cyan",
+        "DA-3: Aero",
+        "DA-4: Delta",
+        "DA-5: WKW",
+        "3D Light"
+    };
     private long lastBatteryReadMs = 0;
     private float lastBatteryTempC = 0f;
     private final Button[] stockButtons = new Button[12];
@@ -237,6 +261,7 @@ public class MainActivity extends Activity implements
         @Override public float currentEv() { return a.userEvStops; }
         @Override public void onEvDrag(float stops) { a.setUserEv(stops); }
         @Override public void onPinchLens(int dir) { a.stepRearLens(dir); }
+        @Override public void onLightMoved(float u, float v, float z) { a.onVolumetricLightMoved(u, v, z); }
     }
     private int magFeetRemaining = 400;
     private int magFramesRemaining = 0;
@@ -345,6 +370,39 @@ public class MainActivity extends Activity implements
             pushButtons[i] = findViewById(pushIds[i]);
             pushButtons[i].setOnClickListener(this);
         }
+
+        btnVolumetric = findViewById(R.id.btn_volumetric);
+        if (btnVolumetric != null) btnVolumetric.setOnClickListener(this);
+
+        btnVolOff = findViewById(R.id.btn_vol_off);
+        btnVolDa1 = findViewById(R.id.btn_vol_da1);
+        btnVolDa2 = findViewById(R.id.btn_vol_da2);
+        btnVolDa3 = findViewById(R.id.btn_vol_da3);
+        btnVolDa4 = findViewById(R.id.btn_vol_da4);
+        btnVolDa5 = findViewById(R.id.btn_vol_da5);
+        btnVolRelight = findViewById(R.id.btn_vol_relight);
+        if (btnVolOff != null) btnVolOff.setOnClickListener(this);
+        if (btnVolDa1 != null) btnVolDa1.setOnClickListener(this);
+        if (btnVolDa2 != null) btnVolDa2.setOnClickListener(this);
+        if (btnVolDa3 != null) btnVolDa3.setOnClickListener(this);
+        if (btnVolDa4 != null) btnVolDa4.setOnClickListener(this);
+        if (btnVolDa5 != null) btnVolDa5.setOnClickListener(this);
+        if (btnVolRelight != null) btnVolRelight.setOnClickListener(this);
+
+        tvVolLightEvLabel = findViewById(R.id.tv_vol_light_ev_label);
+        tvVolLightZLabel = findViewById(R.id.tv_vol_light_z_label);
+        tvVolRimLabel = findViewById(R.id.tv_vol_rim_label);
+        tvVolMixLabel = findViewById(R.id.tv_vol_mix_label);
+
+        seekVolLightEv = findViewById(R.id.seek_vol_light_ev);
+        seekVolLightZ = findViewById(R.id.seek_vol_light_z);
+        seekVolRim = findViewById(R.id.seek_vol_rim);
+        seekVolMix = findViewById(R.id.seek_vol_mix);
+
+        if (seekVolLightEv != null) seekVolLightEv.setOnSeekBarChangeListener(this);
+        if (seekVolLightZ != null) seekVolLightZ.setOnSeekBarChangeListener(this);
+        if (seekVolRim != null) seekVolRim.setOnSeekBarChangeListener(this);
+        if (seekVolMix != null) seekVolMix.setOnSeekBarChangeListener(this);
         btnFilmIso = findViewById(R.id.btn_film_iso);
         btnAutoGain = findViewById(R.id.btn_auto_gain);
         btnPushFix = findViewById(R.id.btn_push_fix);
@@ -435,6 +493,13 @@ public class MainActivity extends Activity implements
         soundsOn = prefs.getBoolean("sounds", true);
         fx.setSound(soundsOn);
         vfHud.setGrid(gridOn);
+        cameraEngine.setFlashMode(prefs.getInt("flash_mode", CameraEngine.FLASH_OFF));
+        volumetricMode = prefs.getInt("volumetric_mode", 0);
+        volLightEv = prefs.getFloat("vol_light_ev", 1.5f);
+        volLightZ = prefs.getFloat("vol_light_z", 0.35f);
+        volRimPower = prefs.getFloat("vol_rim_power", 1.2f);
+        volDepthArtMix = prefs.getFloat("vol_mix", 1.0f);
+        applyVolumetricMode(volumetricMode, false);
         setCaptureMode(prefs.getInt("mode", MODE_PHOTO) == MODE_PRO ? MODE_PRO : MODE_PHOTO);
         applyTheme(uiTheme);
         loadLatestThumbnail();
@@ -571,7 +636,90 @@ public class MainActivity extends Activity implements
         btnAgeing.setSelected(ageingStep != 0);
         btnLeak.setText("Light leak: " + AMOUNT_LABELS[leakStep]);
         btnLeak.setSelected(leakStep != 0);
+        refreshVolumetricUi();
         refreshQuickBar();
+    }
+
+    private void refreshVolumetricUi() {
+        if (btnVolOff != null) btnVolOff.setSelected(volumetricMode == 0);
+        if (btnVolDa1 != null) btnVolDa1.setSelected(volumetricMode == 1);
+        if (btnVolDa2 != null) btnVolDa2.setSelected(volumetricMode == 2);
+        if (btnVolDa3 != null) btnVolDa3.setSelected(volumetricMode == 3);
+        if (btnVolDa4 != null) btnVolDa4.setSelected(volumetricMode == 4);
+        if (btnVolDa5 != null) btnVolDa5.setSelected(volumetricMode == 5);
+        if (btnVolRelight != null) btnVolRelight.setSelected(volumetricMode == 6);
+
+        if (seekVolLightEv != null) seekVolLightEv.setProgress(Math.round(volLightEv * 10f) + 20);
+        if (seekVolLightZ != null) seekVolLightZ.setProgress(Math.round(volLightZ * 100f));
+        if (seekVolRim != null) seekVolRim.setProgress(Math.round(volRimPower * 10f));
+        if (seekVolMix != null) seekVolMix.setProgress(Math.round(volDepthArtMix * 100f));
+
+        if (tvVolLightEvLabel != null) tvVolLightEvLabel.setText(String.format(Locale.US, "LIGHT INTENSITY  %+.1f EV", volLightEv));
+        if (tvVolLightZLabel != null) tvVolLightZLabel.setText(String.format(Locale.US, "LIGHT DEPTH (Z)  %.2f", volLightZ));
+        if (tvVolRimLabel != null) tvVolRimLabel.setText(String.format(Locale.US, "SILHOUETTE RIM  %.1fx", volRimPower));
+        if (tvVolMixLabel != null) tvVolMixLabel.setText(String.format(Locale.US, "DEPTH ART MIX  %d%%", Math.round(volDepthArtMix * 100f)));
+    }
+
+    private void applyVolumetricMode(int mode, boolean userInitiated) {
+        volumetricMode = Math.max(0, Math.min(6, mode));
+        boolean enabled = (volumetricMode > 0);
+        int preset = 0;
+        float mix = 1.0f;
+        if (volumetricMode >= 1 && volumetricMode <= 5) {
+            preset = volumetricMode - 1; // 0..4 matching DA_01..DA_05 in shader
+            mix = volDepthArtMix;
+        } else if (volumetricMode == 6) {
+            preset = 0;
+            mix = 0.0f; // Pure 3D relighting
+        }
+
+        DepthBokeh.setVolumetricActive(enabled);
+        if (vfHud != null) {
+            vfHud.setVolumetricState(enabled, volLightX, volLightY, volLightZ, volLightEv, VOL_MODE_LABELS[volumetricMode]);
+        }
+        syncVolumetricNative();
+        refreshVolumetricUi();
+
+        getSharedPreferences("ui", 0).edit()
+            .putInt("volumetric_mode", volumetricMode)
+            .putFloat("vol_light_ev", volLightEv)
+            .putFloat("vol_light_z", volLightZ)
+            .putFloat("vol_rim_power", volRimPower)
+            .putFloat("vol_mix", volDepthArtMix)
+            .apply();
+
+        if (userInitiated) {
+            showStatus(VOL_MODE_LABELS[volumetricMode], false);
+        }
+    }
+
+    private void cycleVolumetricMode() {
+        applyVolumetricMode((volumetricMode + 1) % 7, true);
+    }
+
+    private void syncVolumetricNative() {
+        boolean enabled = (volumetricMode > 0);
+        int preset = (volumetricMode >= 1 && volumetricMode <= 5) ? (volumetricMode - 1) : 0;
+        float mix = (volumetricMode == 6) ? 0.0f : volDepthArtMix;
+        try {
+            VulkanRenderer.nativeSetVolumetricRelight(
+                enabled, preset,
+                volLightX, volLightY, volLightZ,
+                volLightEv, volRimPower, mix, volAmbientEv
+            );
+        } catch (Throwable t) {
+            Log.w("S24Film", "Volumetric relight sync failed: " + t);
+        }
+    }
+
+    public void onVolumetricLightMoved(float u, float v, float z) {
+        this.volLightX = u;
+        this.volLightY = v;
+        this.volLightZ = z;
+        syncVolumetricNative();
+        if (tvVolLightZLabel != null) {
+            tvVolLightZLabel.setText(String.format(Locale.US, "LIGHT DEPTH (Z)  %.2f", volLightZ));
+        }
     }
 
     // The renderer keeps none of these across a restart, so they are re-sent with every look sync.
@@ -599,6 +747,11 @@ public class MainActivity extends Activity implements
         btnTimer.setSelected(timerSec > 0);
         btnPortrait.setSelected(DepthBokeh.portrait);
         int still = videoMode ? View.GONE : View.VISIBLE;
+        if (btnVolumetric != null) {
+            btnVolumetric.setText(VOL_MODE_LABELS[volumetricMode]);
+            btnVolumetric.setSelected(volumetricMode != 0);
+            btnVolumetric.setVisibility(still);
+        }
         btnStack.setVisibility(still);
         btnTimer.setVisibility(still);
         btnPortrait.setVisibility(still);
@@ -1312,6 +1465,7 @@ public class MainActivity extends Activity implements
         if (id == R.id.seek_ev) {
             userEvStops = (progress - 20) * 0.1f;
             tvEvLabel.setText(String.format(Locale.US, "EXPOSURE  %+.1f EV", userEvStops));
+            if (cameraEngine != null) cameraEngine.setUserEvCompensation(userEvStops);
             if (fromUser && proPanel != null && proPanel.isActive()) proPanel.refreshItems();
         } else if (id == R.id.seek_grain) {
             userGrainMult = progress / 100.0f;
@@ -1319,6 +1473,32 @@ public class MainActivity extends Activity implements
         } else if (id == R.id.seek_halation) {
             userHalationMult = progress / 100.0f;
             tvHalLabel.setText(String.format(Locale.US, "HALATION & BLOOM  %d%%", progress));
+        } else if (id == R.id.seek_vol_light_ev) {
+            volLightEv = (progress - 20) * 0.1f;
+            if (tvVolLightEvLabel != null) {
+                tvVolLightEvLabel.setText(String.format(Locale.US, "LIGHT INTENSITY  %+.1f EV", volLightEv));
+            }
+            syncVolumetricNative();
+            if (vfHud != null) vfHud.setVolumetricState(volumetricMode > 0, volLightX, volLightY, volLightZ, volLightEv, VOL_MODE_LABELS[volumetricMode]);
+        } else if (id == R.id.seek_vol_light_z) {
+            volLightZ = progress / 100.0f;
+            if (tvVolLightZLabel != null) {
+                tvVolLightZLabel.setText(String.format(Locale.US, "LIGHT DEPTH (Z)  %.2f", volLightZ));
+            }
+            syncVolumetricNative();
+            if (vfHud != null) vfHud.setVolumetricState(volumetricMode > 0, volLightX, volLightY, volLightZ, volLightEv, VOL_MODE_LABELS[volumetricMode]);
+        } else if (id == R.id.seek_vol_rim) {
+            volRimPower = progress * 0.1f;
+            if (tvVolRimLabel != null) {
+                tvVolRimLabel.setText(String.format(Locale.US, "SILHOUETTE RIM  %.1fx", volRimPower));
+            }
+            syncVolumetricNative();
+        } else if (id == R.id.seek_vol_mix) {
+            volDepthArtMix = progress / 100.0f;
+            if (tvVolMixLabel != null) {
+                tvVolMixLabel.setText(String.format(Locale.US, "DEPTH ART MIX  %d%%", progress));
+            }
+            syncVolumetricNative();
         }
         VulkanRenderer.nativeSetDarkroomSliders(userEvStops, userGrainMult, effectiveHalationMult());
     }
@@ -1423,8 +1603,25 @@ public class MainActivity extends Activity implements
             syncLookToNative();
         } else if (id == R.id.btn_flash) {
             cameraEngine.setFlashMode((cameraEngine.getFlashMode() + 1) % 3);
+            getSharedPreferences("ui", 0).edit().putInt("flash_mode", cameraEngine.getFlashMode()).apply();
             refreshQuickBar();
             showStatus("Flash " + FLASH_LABELS[cameraEngine.getFlashMode()].toLowerCase(Locale.US), false);
+        } else if (id == R.id.btn_volumetric) {
+            cycleVolumetricMode();
+        } else if (id == R.id.btn_vol_off) {
+            applyVolumetricMode(0, true);
+        } else if (id == R.id.btn_vol_da1) {
+            applyVolumetricMode(1, true);
+        } else if (id == R.id.btn_vol_da2) {
+            applyVolumetricMode(2, true);
+        } else if (id == R.id.btn_vol_da3) {
+            applyVolumetricMode(3, true);
+        } else if (id == R.id.btn_vol_da4) {
+            applyVolumetricMode(4, true);
+        } else if (id == R.id.btn_vol_da5) {
+            applyVolumetricMode(5, true);
+        } else if (id == R.id.btn_vol_relight) {
+            applyVolumetricMode(6, true);
         } else if (id == R.id.btn_stack) {
             stackChoice = (stackChoice + 1) % STACK_CHOICES.length;
             applyStackChoice();

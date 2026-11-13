@@ -94,6 +94,12 @@
                 android:src="@drawable/ic_portrait"
                 android:contentDescription="Portrait blur" />
             <Space style="@style/QuickGap" />
+            <Button
+                android:id="@+id/btn_volumetric"
+                style="@style/QuickChip"
+                android:text="Depth: Off"
+                android:contentDescription="Volumetric Halide &amp; Depth Art" />
+            <Space style="@style/QuickGap" />
             <ImageButton
                 android:id="@+id/btn_settings"
                 style="@style/QuickIcon"
@@ -528,6 +534,26 @@
                             <Button android:id="@+id/btn_leak" style="@style/Chip" android:text="Light leak: Off" />
                         </LinearLayout>
                     </HorizontalScrollView>
+                    <TextView style="@style/RowLabel" android:text="VOLUMETRIC HALIDE &amp; DEPTH ART" />
+                    <HorizontalScrollView style="@style/ChipRow">
+                        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal">
+                            <Button android:id="@+id/btn_vol_off" style="@style/Chip" android:text="Off" />
+                            <Button android:id="@+id/btn_vol_da1" style="@style/Chip" android:text="Amber (DA-01)" />
+                            <Button android:id="@+id/btn_vol_da2" style="@style/Chip" android:text="Cyan/Crimson (DA-02)" />
+                            <Button android:id="@+id/btn_vol_da3" style="@style/Chip" android:text="Aerochrome (DA-03)" />
+                            <Button android:id="@+id/btn_vol_da4" style="@style/Chip" android:text="Delta 3200 (DA-04)" />
+                            <Button android:id="@+id/btn_vol_da5" style="@style/Chip" android:text="WKW Noir (DA-05)" />
+                            <Button android:id="@+id/btn_vol_relight" style="@style/Chip" android:text="3D Point Relight" />
+                        </LinearLayout>
+                    </HorizontalScrollView>
+                    <TextView android:id="@+id/tv_vol_light_ev_label" style="@style/RowLabel" android:text="LIGHT INTENSITY  +1.5 EV" />
+                    <SeekBar android:id="@+id/seek_vol_light_ev" style="@style/SheetSeek" android:max="60" android:progress="35" />
+                    <TextView android:id="@+id/tv_vol_light_z_label" style="@style/RowLabel" android:layout_marginTop="6dp" android:text="LIGHT DEPTH (Z)  0.35" />
+                    <SeekBar android:id="@+id/seek_vol_light_z" style="@style/SheetSeek" android:max="100" android:progress="35" />
+                    <TextView android:id="@+id/tv_vol_rim_label" style="@style/RowLabel" android:layout_marginTop="6dp" android:text="SILHOUETTE RIM  1.2x" />
+                    <SeekBar android:id="@+id/seek_vol_rim" style="@style/SheetSeek" android:max="40" android:progress="12" />
+                    <TextView android:id="@+id/tv_vol_mix_label" style="@style/RowLabel" android:layout_marginTop="6dp" android:text="DEPTH ART MIX  100%" />
+                    <SeekBar android:id="@+id/seek_vol_mix" style="@style/SheetSeek" android:max="100" android:progress="100" />
                 </LinearLayout>
 
                 <!-- Capture: exposure model, colour and files, processing, frame, video -->

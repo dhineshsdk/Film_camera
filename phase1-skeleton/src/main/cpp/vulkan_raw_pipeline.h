@@ -277,6 +277,40 @@ public:
     void setAgeing(float amount) { mAgeing.store(amount); }
     void setLightLeak(float amount) { mLightLeak.store(amount); }
 
+    // Volumetric Halide: 2.5D Photochemical Relighting & Depth-Art
+    struct VolumetricPushConstants {
+        float lightPos[4];    // xyz in [0..1], w = light EV
+        float lightColor[4];  // rgb = linear color, w = falloff kd
+        float fogColor[4];    // rgb = mist color, w = fog sigma
+        float params[4];      // x = relief, y = rimPower, z = depthArtMix, w = grain
+        float modeParams[4];  // x = preset (0..4), y = time, z = ambientEV, w = rimCut
+    };
+
+    void setVolumetricRelight(bool enable, int preset, float lightX, float lightY, float lightZ,
+                              float lightEv, float rimPower, float depthArtMix, float ambientEv) {
+        mVolumetricEnabled.store(enable);
+        mVolumetricPc.lightPos[0] = lightX;
+        mVolumetricPc.lightPos[1] = lightY;
+        mVolumetricPc.lightPos[2] = lightZ;
+        mVolumetricPc.lightPos[3] = lightEv;
+        mVolumetricPc.lightColor[0] = 1.0f;
+        mVolumetricPc.lightColor[1] = 0.25f;
+        mVolumetricPc.lightColor[2] = 0.05f;
+        mVolumetricPc.lightColor[3] = 4.5f;
+        mVolumetricPc.fogColor[0] = 0.55f;
+        mVolumetricPc.fogColor[1] = 0.72f;
+        mVolumetricPc.fogColor[2] = 0.78f;
+        mVolumetricPc.fogColor[3] = 1.8f;
+        mVolumetricPc.params[0] = 18.0f;  // relief
+        mVolumetricPc.params[1] = rimPower;
+        mVolumetricPc.params[2] = depthArtMix;
+        mVolumetricPc.params[3] = 0.08f;  // grain
+        mVolumetricPc.modeParams[0] = static_cast<float>(preset);
+        mVolumetricPc.modeParams[1] = 0.0f;
+        mVolumetricPc.modeParams[2] = ambientEv;
+        mVolumetricPc.modeParams[3] = 0.05f;
+    }
+
 private:
     struct StackState {
         int mode = -1;
@@ -509,6 +543,11 @@ private:
     std::atomic<float> mAgeing{0.0f};
     std::atomic<float> mLightLeak{0.0f};
     std::atomic<uint32_t> mLeakSeed{1u};
+
+    VkPipelineLayout mVolumetricPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline mVolumetricPipeline = VK_NULL_HANDLE;
+    VolumetricPushConstants mVolumetricPc = {};
+    std::atomic<bool> mVolumetricEnabled{false};
     std::vector<float> mLutPayload;          // look LUT kept for print stage recomputes
     uint32_t mLutRows = 1, mLutCols = 1;
     std::atomic<float> mUserHalationMult{1.0f};

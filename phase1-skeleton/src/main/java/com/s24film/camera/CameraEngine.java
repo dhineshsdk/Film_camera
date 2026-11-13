@@ -255,6 +255,14 @@ public class CameraEngine {
         this.userWbTint = tint;
     }
 
+    private volatile float userEvCompensation = 0.0f;
+    public void setUserEvCompensation(float evStops) {
+        this.userEvCompensation = evStops;
+    }
+    public float getUserEvCompensation() {
+        return userEvCompensation;
+    }
+
     public int cycleManualRotationOffset() {
         manualRotationOffset = (manualRotationOffset + 90) % 360;
         return manualRotationOffset;
@@ -1115,9 +1123,9 @@ public class CameraEngine {
     public static final int FLASH_OFF = 0, FLASH_AUTO = 1, FLASH_ON = 2;
     private volatile int flashMode = FLASH_AUTO;
     private volatile boolean torchOn = false;
-    private static final long FLASH_METER_MS = 1600;   // LED ramp-up plus the exposure loop settling (device: ~1.3 s)
-    private static final long FLASH_METER_MS_SCREEN = 900;   // no LED ramp-up, only the exposure loop
-    private static final long FLASH_HOLD_MS = 2500;
+    private static final long FLASH_METER_MS = 400;   // Snappy LED ramp-up & meter
+    private static final long FLASH_METER_MS_SCREEN = 700;   // screen flash adaptation
+    private static final long FLASH_HOLD_MS = 300;
 
     /** The front camera has no LED: the UI turns the screen white instead. */
     public interface ScreenFlash { void onScreenFlash(boolean on); }
@@ -1133,7 +1141,12 @@ public class CameraEngine {
     }
 
     private boolean lowLightNow() {
-        return autoPushStops > 0.5f || underexposureEv > 0.3f || (filmKey.isEmpty() && currentIso >= 1000);
+        // Decouple film stock sensitivity/push from physical scene illuminance.
+        // Approximate scene lux: Lux ~ (250 * N^2) / (ISO * tSec) with f/1.8
+        if (resultIso <= 0 || resultExposureNs <= 0) return false;
+        double tSec = resultExposureNs * 1e-9;
+        double sceneLux = (250.0 * 1.8 * 1.8) / (resultIso * tSec);
+        return sceneLux < 15.0; // True physical low light (< 15 lux)
     }
 
     private void setTorch(boolean on) {
