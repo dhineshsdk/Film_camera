@@ -180,6 +180,25 @@ final class DarkroomProcessor {
                         outR = dagLum * 235f;
                         outG = dagLum * 230f;
                         outB = dagLum * 225f;
+                    } else if (p.depthPreset == 11) { // Newton Rings (Thin-Film Interference)
+                        float opd = (d * 1200f + (x * 0.05f + y * 0.05f)) * 3.14159f;
+                        float irR = 0.5f * (1.0f + (float) Math.cos(opd / 650.0f));
+                        float irG = 0.5f * (1.0f + (float) Math.cos(opd / 532.0f));
+                        float irB = 0.5f * (1.0f + (float) Math.cos(opd / 450.0f));
+                        outR = cr * (0.5f + irR * 1.5f * lightTerm);
+                        outG = cg * (0.5f + irG * 1.5f * lightTerm);
+                        outB = cb * (0.5f + irB * 1.5f * lightTerm);
+                    } else if (p.depthPreset == 12) { // Knife-Edge Diffraction
+                        float fringe = (float) Math.sin((x + y) * 0.4f) * (float) Math.exp(-Math.abs(lum - 0.5f) * 4.0f);
+                        float diff = Math.max(0.0f, 1.0f + fringe * 0.8f * lightTerm);
+                        outR = cr * diff;
+                        outG = cg * diff * 0.95f;
+                        outB = cb * diff * 1.1f;
+                    } else if (p.depthPreset == 13) { // Soap Bubble Iridescence
+                        float bubbleWave = (float) Math.sin(d * 18.0f + (x * 0.02f));
+                        outR = cr * 0.6f + (bubbleWave > 0 ? bubbleWave * 180f : 20f);
+                        outG = cg * 0.6f + ((float) Math.cos(d * 14.0f) * 120f + 30f);
+                        outB = cb * 0.6f + ((float) Math.sin(d * 22.0f) * 200f + 40f);
                     }
 
                     px[i] = 0xFF000000 | (clamp((int) (cr * (1f - mixAmt) + outR * mixAmt)) << 16)

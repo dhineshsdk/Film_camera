@@ -18,9 +18,11 @@
 
 layout(local_size_x = 8, local_size_y = 4) in; // 32 threads = exactly 1 Wave32 subgroup on RDNA3
 
-layout(binding = 0, rgba16f) uniform readonly image2D u_input_image;
-layout(binding = 1, rgba16f) uniform writeonly image2D u_output_image;
-layout(binding = 2) uniform sampler2D u_disparity_map; // continuous disparity D in [0, 1]
+// Binding 7: Linear scene-referred ACEScg image (in-place read-modify-write)
+layout(binding = 7, rgba16f) uniform image2D u_aces_inout;
+
+// Binding 22: Sampled CoC/Disparity map (r=signed CoC, g=matte, b=continuous disparity D in [0,1], a=valid)
+layout(binding = 22) uniform sampler2D u_depth_tex;
 
 layout(push_constant) uniform CollodionPushConstants {
     vec4 u_lightPos;     // xy: gravity (gx, gy), z: plateTilt, w: time
@@ -64,14 +66,15 @@ float fbm(vec2 p) {
 }
 
 void main() {
-    vec2 res = pc.u_fogColor.xy;
+    ivec2 imgDim = imageSize(u_aces_inout);
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
-    if (coord.x >= int(res.x) || coord.y >= int(res.y)) {
+    if (coord.x >= imgDim.x || coord.y >= imgDim.y) {
         return;
     }
 
+    vec2 res = vec2(imgDim);
     vec2 uv = (vec2(coord) + 0.5) / res;
-    vec4 sceneColor = imageLoad(u_input_image, coord);
+    vec4 sceneColor = imageLoad(u_aces_inout, coord);
 
     vec2 u_gravity = pc.u_lightPos.xy;
     float u_plate_tilt = pc.u_lightPos.z;
@@ -193,5 +196,5 @@ void main() {
         finalColor = daguerreotypeColor;
     }
 
-    imageStore(u_output_image, coord, vec4(finalColor, sceneColor.a));
+    imageStore(u_aces_inout, coord, vec4(finalColor, sceneColor.a));
 }

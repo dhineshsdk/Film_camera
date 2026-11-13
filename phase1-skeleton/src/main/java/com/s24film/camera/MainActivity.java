@@ -174,7 +174,10 @@ public class MainActivity extends Activity implements
         "Halide Particles",
         "Tintype 1851",
         "Ambrotype",
-        "Daguerreotype"
+        "Daguerreotype",
+        "Newton Rings",
+        "Knife-Edge",
+        "Soap Bubble"
     };
     private long lastBatteryReadMs = 0;
     private float lastBatteryTempC = 0f;
@@ -724,6 +727,15 @@ public class MainActivity extends Activity implements
             mix = 1.0f;
         } else if (volumetricMode == 10) {
             preset = 10; // Daguerreotype 1839
+            mix = 1.0f;
+        } else if (volumetricMode == 11) {
+            preset = 11; // Newton Rings (Thin-Film Interference)
+            mix = 1.0f;
+        } else if (volumetricMode == 12) {
+            preset = 12; // Knife-Edge Diffraction
+            mix = 1.0f;
+        } else if (volumetricMode == 13) {
+            preset = 13; // Soap Bubble Iridescence
             mix = 1.0f;
         } else {
             preset = 0;

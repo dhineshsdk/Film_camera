@@ -8,6 +8,7 @@
 #include "shaders/wave32_volumetric_relight_spv.h"
 #include "shaders/wave32_halide_particles_spv.h"
 #include "shaders/wave32_collodion_fluid_spv.h"
+#include "shaders/wave32_wave_optics_spv.h"
 
 #include <cstdio>
 #include <cstring>
@@ -1195,6 +1196,32 @@ bool VulkanRawPipeline::createDescriptorLayoutAndPipelines() {
             }
             vkDestroyShaderModule(mDevice, colShaderModule, nullptr);
         }
+
+        // Create Quantum Wave Optics compute pipeline (Wave32)
+        VkShaderModuleCreateInfo waveSmInfo = {};
+        waveSmInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        waveSmInfo.codeSize = wave32_wave_optics_spv_size;
+        waveSmInfo.pCode = wave32_wave_optics_spv;
+        VkShaderModule waveShaderModule = VK_NULL_HANDLE;
+        VkResult smRes = vkCreateShaderModule(mDevice, &waveSmInfo, nullptr, &waveShaderModule);
+        if (smRes == VK_SUCCESS) {
+            VkComputePipelineCreateInfo wavePipeInfo = {};
+            wavePipeInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            wavePipeInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            wavePipeInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            wavePipeInfo.stage.module = waveShaderModule;
+            wavePipeInfo.stage.pName = "main";
+            wavePipeInfo.layout = mVolumetricPipelineLayout;
+            VkResult pRes = vkCreateComputePipelines(mDevice, mPipelineCache, 1, &wavePipeInfo, nullptr, &mWaveOpticsPipeline);
+            if (pRes == VK_SUCCESS) {
+                LOGI("Quantum Wave Optics compute pipeline initialized (Wave32)");
+            } else {
+                LOGE("Failed to create wave optics compute pipeline: %d", pRes);
+            }
+            vkDestroyShaderModule(mDevice, waveShaderModule, nullptr);
+        } else {
+            LOGE("Failed to create wave optics shader module: %d", smRes);
+        }
     }
     LOGI("Startup: %u compute pipelines in %.1f ms (pipeline cache %s)", kStageCount,
          std::chrono::duration<float, std::milli>(std::chrono::high_resolution_clock::now() - compileStart).count(),
@@ -1942,6 +1969,7 @@ void VulkanRawPipeline::destroyComputeResources() {
     if (mVolumetricPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mVolumetricPipeline, nullptr); mVolumetricPipeline = VK_NULL_HANDLE; }
     if (mParticlePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mParticlePipeline, nullptr); mParticlePipeline = VK_NULL_HANDLE; }
     if (mCollodionPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mCollodionPipeline, nullptr); mCollodionPipeline = VK_NULL_HANDLE; }
+    if (mWaveOpticsPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mWaveOpticsPipeline, nullptr); mWaveOpticsPipeline = VK_NULL_HANDLE; }
     if (mVolumetricPipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(mDevice, mVolumetricPipelineLayout, nullptr); mVolumetricPipelineLayout = VK_NULL_HANDLE; }
     if (mPipelineCache != VK_NULL_HANDLE) {
         savePipelineCache();   // picks up the video encode pipeline if it was built this session
@@ -3135,7 +3163,9 @@ bool VulkanRawPipeline::masterFinish(const float* disparity, const float* matte,
 
         if (mVolumetricEnabled.load()) {
             VkPipeline activePipe = mVolumetricPipeline;
-            if (mVolumetricPc.modeParams[0] >= 7.5f) {
+            if (mVolumetricPc.modeParams[0] >= 10.5f) {
+                activePipe = mWaveOpticsPipeline;
+            } else if (mVolumetricPc.modeParams[0] >= 7.5f) {
                 activePipe = mCollodionPipeline;
             } else if (mVolumetricPc.modeParams[0] >= 5.5f) {
                 activePipe = mParticlePipeline;
