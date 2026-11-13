@@ -7,6 +7,7 @@ import android.graphics.Matrix;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.DngCreator;
+import android.media.ExifInterface;
 import android.media.Image;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -235,12 +236,24 @@ public class DngSaver {
                     try {
                         try (DngCreator dngCreator = new DngCreator(characteristics, captureResult);
                              FileOutputStream fos = new FileOutputStream(outDng)) {
+                            Integer sensorOrient = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                            Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
+                            boolean isFront = (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT);
+                            int sDeg = (sensorOrient != null) ? sensorOrient : 90;
+                            int dngDeg = isFront ? ((sDeg - rotationDeg + 360) % 360) : ((sDeg + rotationDeg) % 360);
+                            int exifOrient = ExifInterface.ORIENTATION_NORMAL;
+                            switch (dngDeg) {
+                                case 90:  exifOrient = ExifInterface.ORIENTATION_ROTATE_90; break;
+                                case 180: exifOrient = ExifInterface.ORIENTATION_ROTATE_180; break;
+                                case 270: exifOrient = ExifInterface.ORIENTATION_ROTATE_270; break;
+                            }
+                            dngCreator.setOrientation(exifOrient);
                             long start = System.currentTimeMillis();
                             dngCreator.writeImage(fos, rawImage);
                             fos.flush();
                             long elapsed = System.currentTimeMillis() - start;
                             dngBytes = outDng.length();
-                            Log.i(TAG, "Saved DNG: " + outDng.getAbsolutePath() + " (" + (dngBytes / (1024 * 1024)) + " MB) in " + elapsed + " ms");
+                            Log.i(TAG, "Saved DNG: " + outDng.getAbsolutePath() + " (" + (dngBytes / (1024 * 1024)) + " MB, exif " + exifOrient + ") in " + elapsed + " ms");
                         }
                     } catch (Throwable t) {
                         Log.e(TAG, "DngCreator failed to save DNG: " + t.getMessage(), t);
@@ -267,7 +280,7 @@ public class DngSaver {
                     Bitmap bmp = Bitmap.createBitmap(dims[0], dims[1], Bitmap.Config.ARGB_8888);
                     bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgba));
                     rgba = null;
-                    if (isMaster && rotationDeg != 0) {
+                    if (rotationDeg != 0) {
                         Matrix m = new Matrix();
                         m.postRotate(rotationDeg);
                         Bitmap rot = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
@@ -275,7 +288,7 @@ public class DngSaver {
                         bmp = rot;
                     }
                     if (isMaster) {
-                        attachGainmap(bmp, isMaster ? rotationDeg : 0);
+                        attachGainmap(bmp, rotationDeg);
                     }
                     gain = null;
                     // Encode to memory, then write the file once with the EXIF block spliced in
@@ -359,6 +372,7 @@ public class DngSaver {
         ifd0.ascii(0x010F, "samsung");
         ifd0.ascii(0x0110, Build.MODEL);
         ifd0.ascii(0x0131, "S24Film");
+        ifd0.shortVal(0x0112, 1);
         ExifBuilder exif = new ExifBuilder();
         if (expNs != null && expNs > 0) {
             if (expNs < 1_000_000_000L) exif.rational(0x829A, 1, (int) Math.max(1L, Math.round(1e9 / expNs)));

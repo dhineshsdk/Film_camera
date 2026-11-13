@@ -258,6 +258,24 @@ public class CameraEngine {
     private volatile float userEvCompensation = 0.0f;
     public void setUserEvCompensation(float evStops) {
         this.userEvCompensation = evStops;
+        if (cameraHandler != null) {
+            cameraHandler.post(() -> {
+                if (manualAeActive) {
+                    framesSinceAeApply = 999;
+                    float mean = VulkanRenderer.nativeGetLastRawMean();
+                    int boxIso = filmIsoMode ? activeBoxIso() : 0;
+                    if (boxIso > 0) {
+                        updateFilmExposure(boxIso, mean);
+                    } else {
+                        double want = meterDesiredIsoSeconds(mean);
+                        if (want > 0) {
+                            chooseIsoAndShutter(want);
+                            applyManualExposure();
+                        }
+                    }
+                }
+            });
+        }
     }
     public float getUserEvCompensation() {
         return userEvCompensation;
@@ -276,6 +294,10 @@ public class CameraEngine {
     int currentActiveOrient() {
         int base = (imuTelemetry != null) ? imuTelemetry.getGravityOrientation() : 0;
         return (base + manualRotationOffset) % 360;
+    }
+
+    public boolean isOpen() {
+        return cameraDevice != null;
     }
 
     public synchronized void start() {
@@ -383,6 +405,22 @@ public class CameraEngine {
     public void closeCamera() {
         if (cameraHandler != null) {
             cameraHandler.post(new CloseCameraTask(this));
+        }
+    }
+
+    public void closeCameraSync(long timeoutMs) {
+        if (cameraHandler != null) {
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            cameraHandler.post(() -> {
+                try {
+                    closeCameraInternal();
+                } finally {
+                    latch.countDown();
+                }
+            });
+            try {
+                latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {}
         }
     }
 
@@ -567,7 +605,8 @@ public class CameraEngine {
         double a = videoMode ? 0.06 : 0.30;
         if (Math.abs(d) > 1.0) a = videoMode ? 0.30 : 0.70;   // big scene change: catch up fast
         meterLogL += a * d;
-        return aeTargetRawMean / Math.pow(2.0, meterLogL);
+        double target = aeTargetRawMean * Math.pow(2.0, userEvCompensation);
+        return target / Math.pow(2.0, meterLogL);
     }
 
     // Builds the preferred ISO ladder for the active camera, always skipping ISO 320.
@@ -1087,7 +1126,7 @@ public class CameraEngine {
                 || aeWarmupFrames >= AE_WARMUP_MAX_FRAMES;
             if (!ready || mean <= 1e-4f) return;
             aeTargetRawMean = mean;
-            double isoSeconds = resultIso * (resultExposureNs * 1e-9);
+            double isoSeconds = resultIso * (resultExposureNs * 1e-9) * Math.pow(2.0, userEvCompensation);
             filmIsoSeconds = isoSeconds;
             chooseIsoAndShutter(isoSeconds);
             manualAeActive = true;
@@ -1142,11 +1181,16 @@ public class CameraEngine {
 
     private boolean lowLightNow() {
         // Decouple film stock sensitivity/push from physical scene illuminance.
-        // Approximate scene lux: Lux ~ (250 * N^2) / (ISO * tSec) with f/1.8
-        if (resultIso <= 0 || resultExposureNs <= 0) return false;
+        if (!manualAeActive || !aeConverged || resultIso <= 0 || resultExposureNs <= 0) return false;
         double tSec = resultExposureNs * 1e-9;
-        double sceneLux = (250.0 * 1.8 * 1.8) / (resultIso * tSec);
-        return sceneLux < 15.0; // True physical low light (< 15 lux)
+        double aperture = 1.8;
+        if (characteristics != null) {
+            float[] apertures = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
+            if (apertures != null && apertures.length > 0) aperture = apertures[0];
+        }
+        // Approximate scene lux: Lux ~ (250 * N^2) / (ISO * tSec)
+        double sceneLux = (250.0 * aperture * aperture) / (resultIso * tSec);
+        return sceneLux < 6.0; // True physical low light (< 6 lux; normal indoor room lighting is 50-200 lux)
     }
 
     private void setTorch(boolean on) {
@@ -1792,6 +1836,10 @@ public class CameraEngine {
 
         @Override
         public void onConfigured(CameraCaptureSession session) {
+            if (device != engine.cameraDevice || engine.cameraDevice == null) {
+                try { session.close(); } catch (Exception ignored) {}
+                return;
+            }
             engine.captureSession = session;
             try {
                 CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
@@ -2038,11 +2086,12 @@ public class CameraEngine {
 
             if (capture) {
                 engine.shotSaved = engine.shotSeq;
-                Log.i(TAG, "Capture grip " + activeOrient + " (render " + renderOrient + ", ROT +" + engine.manualRotationOffset + ")");
+                int effectiveOrient = (engine.camMatrixIdx == 1) ? ((360 - activeOrient) % 360) : activeOrient;
+                Log.i(TAG, "Capture grip " + activeOrient + " -> effective " + effectiveOrient + " (render " + renderOrient + ", ROT +" + engine.manualRotationOffset + ")");
                 // Depth bokeh: the first half of the master render runs here, the depth network and the
                 // second half on a worker, which also hands the Image to the saver.
                 if (engine.depthBokeh.tryCapture(image, engine.characteristics, engine.latestCaptureResult,
-                        engine.pendingStockShortName, activeOrient, stacked, engine.virtualFNumber,
+                        engine.pendingStockShortName, effectiveOrient, stacked, engine.virtualFNumber,
                         engine.dngSaver, engine.pendingDngCallback)) {
                     return;
                 }
@@ -2068,7 +2117,7 @@ public class CameraEngine {
                     + ((System.nanoTime() - t0) / 1_000_000) + " ms (ISO " + engine.resultIso
                     + ", " + (engine.resultExposureNs / 1000) + " us)");
                 // Master render is portrait; a landscape grip (270 = +90 CW, 90 = -90) needs the JPEG turned upright.
-                engine.dngSaver.setJpegRotation(activeOrient);
+                engine.dngSaver.setJpegRotation(effectiveOrient);
                 engine.dngSaver.saveDngAndMasterAsync(
                     image, engine.characteristics, engine.latestCaptureResult,
                     engine.pendingStockShortName,

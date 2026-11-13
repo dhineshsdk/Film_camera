@@ -1775,7 +1775,7 @@ public class MainActivity extends Activity implements
                     vulkanInitialized = VulkanRenderer.nativeInit(currentHolder.getSurface(), getAssets());
                     syncLookToNative();
                 }
-                if (vulkanInitialized) {
+                if (vulkanInitialized && !cameraEngine.isOpen()) {
                     cameraEngine.openCamera(currentCameraId);
                 }
             }
@@ -1791,7 +1791,7 @@ public class MainActivity extends Activity implements
             videoRecorder.stopRecording();
         }
         if (proPanel != null) proPanel.onPause();
-        cameraEngine.closeCamera();
+        cameraEngine.closeCameraSync(500);
         imuTelemetry.stop();
     }
 
