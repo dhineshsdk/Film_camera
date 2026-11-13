@@ -39,7 +39,7 @@ public class EditorActivity extends Activity implements View.OnClickListener,
     private static final String[] PRESET_NAMES = {"Original", "Warm", "Cool", "Faded", "Punchy", "Noir", "Cine"};
     private static final String[] DEPTH_PRESETS = {
         "Depth: Off", "DA-1 Amber", "DA-2 Cyan", "DA-3 Aero", "DA-4 Delta", "DA-5 WKW", "3D Light", "Particles",
-        "Tintype 1851", "Ambrotype", "Daguerreotype", "Newton Rings", "Knife-Edge", "Soap Bubble", "Cymatic Resonance"
+        "Tintype 1851", "Ambrotype", "Daguerreotype", "Newton Rings", "Knife-Edge", "Soap Bubble", "Cymatic Resonance", "Cosmic Muon"
     };
     // ev, contrast, sat, warmth, tint, fade, vignette, grain, mono
     private static final float[][] PRESETS = {
@@ -190,6 +190,8 @@ public class EditorActivity extends Activity implements View.OnClickListener,
             params.depthPreset = tag - 200;
             if (params.depthPreset == 14) {
                 AudioCymatics.getInstance().playAcousticImprint(this);
+            } else if (params.depthPreset == 15) {
+                CosmicMuonDetector.getInstance().playGeigerClick();
             }
             render();
             return;

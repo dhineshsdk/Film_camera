@@ -1,0 +1,118 @@
+#version 450
+#pragma shader_stage(compute)
+
+// =============================================================================
+// S24+ Exynos 2400 (Xclipse 940 AMD RDNA 3) Wave32
+// MOONSHOT IV: Cosmic Ray Muon Cloud Chamber & Relativistic Particle Tracks
+//
+// 1. Wilson Cloud Chamber Vapor Nucleation:
+//    - Relativistic cosmic muons (v ~ 0.999c) pierce the sensor silicon
+//    - Ionization tracks serve as nucleation seeds for supersaturated vapor condensation
+//    - Procedural ionization track lattice with analytical ray segment distance fields
+//
+// 2. Photonic Condensation Bloom:
+//    - Droplets bloom into delicate, luminous vapor trails in linear ACEScg space
+//    - Vapor dispersion and thermal drift modulated by time and depth
+// =============================================================================
+
+layout(local_size_x = 8, local_size_y = 4) in; // 32 threads = exactly 1 Wave32 subgroup on RDNA3
+
+// Binding 7: Linear scene-referred ACEScg image (in-place read-modify-write)
+layout(binding = 7, rgba16f) uniform image2D u_aces_inout;
+
+// Binding 22: Sampled CoC/Disparity map (r=signed CoC, g=matte, b=continuous disparity D in [0,1], a=valid)
+layout(binding = 22) uniform sampler2D u_depth_tex;
+
+layout(push_constant) uniform MuonPushConstants {
+    vec4 u_lightPos;     // xy: focal center [0..1], z: depth, w: cosmic flux intensity [0..3.0]
+    vec4 u_lightColor;   // rgb: vapor ionization tint (cool cerenkov cyan/white), w: condensation radius
+    vec4 u_fogColor;     // xy: resolution, z: track seed, w: supersaturation ratio
+    vec4 u_params;       // x: vapor opacity, y: trail decay, z: muon mix, w: unused
+    vec4 u_modeParams;   // x: preset (15=Cosmic Spark Chamber), y: time, zw: unused
+} pc;
+
+// Deterministic pseudo-random hash
+float hash11(float p) {
+    p = fract(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+}
+
+vec2 hash21(float p) {
+    return vec2(hash11(p), hash11(p + 19.19));
+}
+
+// Distance from point P to line segment AB
+float distToSegment(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+void main() {
+    ivec2 imgDim = imageSize(u_aces_inout);
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= imgDim.x || coord.y >= imgDim.y) {
+        return;
+    }
+
+    vec2 res = vec2(imgDim);
+    vec2 uv = (vec2(coord) + 0.5) / res;
+    vec4 sceneColor = imageLoad(u_aces_inout, coord);
+    vec3 linearRgb = max(vec3(0.0), sceneColor.rgb);
+
+    float d = texture(u_depth_tex, uv).b;
+
+    // -------------------------------------------------------------------------
+    // 1. Analytical Relativistic Muon Track Lattice
+    // -------------------------------------------------------------------------
+    // Generate 6 persistent relativistic ionization tracks through the frame
+    float minTrackDist = 1e5;
+    float trackIntensity = 0.0;
+    float time = pc.u_modeParams.y;
+
+    for (int i = 0; i < 6; i++) {
+        float seed = float(i) * 37.17 + pc.u_fogColor.z;
+        // Semi-random trajectory across the sensor plane
+        vec2 start = hash21(seed);
+        vec2 dir = normalize(hash21(seed + 11.11) - 0.5);
+        vec2 end = start + dir * (0.35 + hash11(seed + 7.7) * 0.45);
+
+        // Distance from current pixel to this muon ionization track
+        float dist = distToSegment(uv, start, end);
+        minTrackDist = min(minTrackDist, dist);
+
+        // Track pulse: tracks flash upon relativistic impact and decay into mist
+        float trackAge = fract(time * 0.35 + hash11(seed) * 2.0);
+        float trackLife = exp(-trackAge * 3.5);
+
+        float coreRadius = 0.0015;
+        float vaporRadius = 0.012 * (1.0 + trackAge * 1.5);
+
+        // Energetic core ionization line
+        float core = smoothstep(coreRadius, 0.0, dist) * 4.0;
+        // Wilson supersaturated vapor condensation halo
+        float vapor = smoothstep(vaporRadius, 0.0, dist) * trackLife;
+
+        trackIntensity += (core + vapor) * trackLife;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Photonic Condensation Bloom & Cerenkov Radiance
+    // -------------------------------------------------------------------------
+    // Luminous cosmic ion tint (subtle electric Cerenkov cyan-white: #E6F7FF)
+    vec3 cerenkovTint = (pc.u_lightColor.rgb != vec3(0.0)) ? pc.u_lightColor.rgb : vec3(0.92, 0.97, 1.05);
+
+    float flux = (pc.u_lightPos.w > 0.0) ? pc.u_lightPos.w : 1.0;
+    vec3 muonLight = cerenkovTint * trackIntensity * flux * 1.5;
+
+    // Blend cosmic vapor trails into linear ACEScg photon space
+    vec3 outRgb = linearRgb + muonLight;
+
+    float mixAmt = (pc.u_params.z > 0.0) ? pc.u_params.z : 1.0;
+    vec3 finalRgb = mix(linearRgb, outRgb, mixAmt);
+
+    imageStore(u_aces_inout, coord, vec4(finalRgb, sceneColor.a));
+}

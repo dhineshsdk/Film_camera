@@ -10,6 +10,7 @@
 #include "shaders/wave32_collodion_fluid_spv.h"
 #include "shaders/wave32_wave_optics_spv.h"
 #include "shaders/wave32_cymatic_grain_spv.h"
+#include "shaders/wave32_muon_cloud_spv.h"
 
 #include <cstdio>
 #include <cstring>
@@ -1249,6 +1250,32 @@ bool VulkanRawPipeline::createDescriptorLayoutAndPipelines() {
         } else {
             LOGE("Failed to create cymatic shader module: %d", cymSmRes);
         }
+
+        // Create Cosmic Ray Muon Cloud Chamber compute pipeline (Wave32)
+        VkShaderModuleCreateInfo muonSmInfo = {};
+        muonSmInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        muonSmInfo.codeSize = wave32_muon_cloud_spv_size;
+        muonSmInfo.pCode = wave32_muon_cloud_spv;
+        VkShaderModule muonShaderModule = VK_NULL_HANDLE;
+        VkResult muonSmRes = vkCreateShaderModule(mDevice, &muonSmInfo, nullptr, &muonShaderModule);
+        if (muonSmRes == VK_SUCCESS) {
+            VkComputePipelineCreateInfo muonPipeInfo = {};
+            muonPipeInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            muonPipeInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            muonPipeInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            muonPipeInfo.stage.module = muonShaderModule;
+            muonPipeInfo.stage.pName = "main";
+            muonPipeInfo.layout = mVolumetricPipelineLayout;
+            VkResult pRes = vkCreateComputePipelines(mDevice, mPipelineCache, 1, &muonPipeInfo, nullptr, &mMuonPipeline);
+            if (pRes == VK_SUCCESS) {
+                LOGI("Cosmic Ray Muon Cloud Chamber compute pipeline initialized (Wave32)");
+            } else {
+                LOGE("Failed to create muon compute pipeline: %d", pRes);
+            }
+            vkDestroyShaderModule(mDevice, muonShaderModule, nullptr);
+        } else {
+            LOGE("Failed to create muon shader module: %d", muonSmRes);
+        }
     }
     LOGI("Startup: %u compute pipelines in %.1f ms (pipeline cache %s)", kStageCount,
          std::chrono::duration<float, std::milli>(std::chrono::high_resolution_clock::now() - compileStart).count(),
@@ -1998,6 +2025,7 @@ void VulkanRawPipeline::destroyComputeResources() {
     if (mCollodionPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mCollodionPipeline, nullptr); mCollodionPipeline = VK_NULL_HANDLE; }
     if (mWaveOpticsPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mWaveOpticsPipeline, nullptr); mWaveOpticsPipeline = VK_NULL_HANDLE; }
     if (mCymaticPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mCymaticPipeline, nullptr); mCymaticPipeline = VK_NULL_HANDLE; }
+    if (mMuonPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mMuonPipeline, nullptr); mMuonPipeline = VK_NULL_HANDLE; }
     if (mVolumetricPipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(mDevice, mVolumetricPipelineLayout, nullptr); mVolumetricPipelineLayout = VK_NULL_HANDLE; }
     if (mPipelineCache != VK_NULL_HANDLE) {
         savePipelineCache();   // picks up the video encode pipeline if it was built this session
@@ -3191,7 +3219,9 @@ bool VulkanRawPipeline::masterFinish(const float* disparity, const float* matte,
 
         if (mVolumetricEnabled.load()) {
             VkPipeline activePipe = mVolumetricPipeline;
-            if (mVolumetricPc.modeParams[0] >= 13.5f) {
+            if (mVolumetricPc.modeParams[0] >= 14.5f) {
+                activePipe = mMuonPipeline;
+            } else if (mVolumetricPc.modeParams[0] >= 13.5f) {
                 activePipe = mCymaticPipeline;
             } else if (mVolumetricPc.modeParams[0] >= 10.5f) {
                 activePipe = mWaveOpticsPipeline;

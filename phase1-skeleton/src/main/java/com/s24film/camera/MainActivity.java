@@ -178,7 +178,8 @@ public class MainActivity extends Activity implements
         "Newton Rings",
         "Knife-Edge",
         "Soap Bubble",
-        "Cymatic Grain"
+        "Cymatic Grain",
+        "Cosmic Spark"
     };
     private long lastBatteryReadMs = 0;
     private float lastBatteryTempC = 0f;
@@ -740,6 +741,9 @@ public class MainActivity extends Activity implements
             mix = 1.0f;
         } else if (volumetricMode == 14) {
             preset = 14; // Cymatic Acoustic Emulsion
+            mix = 1.0f;
+        } else if (volumetricMode == 15) {
+            preset = 15; // Cosmic Ray Muon Cloud Chamber
             mix = 1.0f;
         } else {
             preset = 0;
@@ -1828,6 +1832,7 @@ public class MainActivity extends Activity implements
         if (proPanel != null) proPanel.onResume();
         imuTelemetry.start();
         AudioCymatics.getInstance().start();
+        CosmicMuonDetector.getInstance().start(this);
         hideSystemUI();
 
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -1855,6 +1860,7 @@ public class MainActivity extends Activity implements
         cameraEngine.closeCameraSync(500);
         imuTelemetry.stop();
         AudioCymatics.getInstance().stop();
+        CosmicMuonDetector.getInstance().stop();
     }
 
     @Override

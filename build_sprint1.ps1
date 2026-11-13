@@ -161,6 +161,24 @@ with open(r'phase1-skeleton\src\main\cpp\shaders\wave32_cymatic_grain_spv.h', 'w
     f.write(f'const size_t wave32_cymatic_grain_spv_size = {len(data)};\n')
 "
 
+# Compile wave32_muon_cloud.comp and generate wave32_muon_cloud_spv.h
+Write-Host "Compiling wave32_muon_cloud.comp to SPIR-V..." -ForegroundColor Yellow
+& "$glslc" -fshader-stage=compute "phase1-skeleton\src\main\cpp\shaders\wave32_muon_cloud.comp" -o "phase1-skeleton\src\main\cpp\shaders\wave32_muon_cloud.spv"
+python -c "
+with open(r'phase1-skeleton\src\main\cpp\shaders\wave32_muon_cloud.spv', 'rb') as f:
+    data = f.read()
+with open(r'phase1-skeleton\src\main\cpp\shaders\wave32_muon_cloud_spv.h', 'w') as f:
+    f.write('// Auto-generated SPIR-V header\n#pragma once\n#include <cstdint>\n#include <cstddef>\n\n')
+    f.write('alignas(4) const uint32_t wave32_muon_cloud_spv[] = {\n')
+    for i in range(0, len(data), 4):
+        val = int.from_bytes(data[i:i+4], 'little')
+        f.write(f'0x{val:08x}, ')
+        if (i // 4 + 1) % 8 == 0:
+            f.write('\n')
+    f.write('\n};\n')
+    f.write(f'const size_t wave32_muon_cloud_spv_size = {len(data)};\n')
+"
+
 # 2. Build Native C++ Library with CMake and Ninja (arm64-v8a)
 Write-Host "Configuring and compiling native C++ Vulkan ISP library (arm64-v8a)..." -ForegroundColor Yellow
 $nativeBuildDir = "phase1-skeleton\build_native"

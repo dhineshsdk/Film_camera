@@ -211,6 +211,12 @@ final class DarkroomProcessor {
                         outR = cr * acousticMod;
                         outG = cg * acousticMod;
                         outB = cb * acousticMod * 1.05f;
+                    } else if (p.depthPreset == 15) { // Cosmic Spark Chamber (Relativistic Muon Tracks)
+                        float trackHash = (float) Math.sin((x * 0.05f - y * 0.08f) * 1.5f);
+                        float muonLine = Math.abs(trackHash) < 0.04f ? (1.0f - Math.abs(trackHash) / 0.04f) : 0f;
+                        outR = cr + muonLine * 180f * lightTerm;
+                        outG = cg + muonLine * 220f * lightTerm;
+                        outB = cb + muonLine * 255f * lightTerm;
                     }
 
                     px[i] = 0xFF000000 | (clamp((int) (cr * (1f - mixAmt) + outR * mixAmt)) << 16)
