@@ -263,6 +263,8 @@ public class MainActivity extends Activity implements
         @Override public void onEvDrag(float stops) { a.setUserEv(stops); }
         @Override public void onPinchLens(int dir) { a.stepRearLens(dir); }
         @Override public void onLightMoved(float u, float v, float z) { a.onVolumetricLightMoved(u, v, z); }
+        @Override public void onToggleWorldLock() { a.toggleWorldLock(); }
+        @Override public boolean isWorldLocked() { return a.isWorldLocked(); }
     }
     private int magFeetRemaining = 400;
     private int magFramesRemaining = 0;
@@ -734,6 +736,18 @@ public class MainActivity extends Activity implements
         if (tvVolLightZLabel != null) {
             tvVolLightZLabel.setText(String.format(Locale.US, "LIGHT DEPTH (Z)  %.2f", volLightZ));
         }
+    }
+
+    void toggleWorldLock() {
+        if (imuTelemetry == null) return;
+        boolean nowActive = !imuTelemetry.isWorldLockActive();
+        imuTelemetry.setWorldLock(nowActive, volLightX, volLightY, volLightZ);
+        showStatus(nowActive ? "3D Light: World Locked (500Hz)" : "3D Light: Screen Locked", false);
+        if (vfHud != null) vfHud.invalidate();
+    }
+
+    boolean isWorldLocked() {
+        return imuTelemetry != null && imuTelemetry.isWorldLockActive();
     }
 
     // The renderer keeps none of these across a restart, so they are re-sent with every look sync.
@@ -1890,6 +1904,20 @@ public class MainActivity extends Activity implements
                                 final int strideBytes, final int cfa,
                                 final double cameraFps, final float vulkanMs,
                                 final int activeOrient) {
+        if (imuTelemetry != null && imuTelemetry.isWorldLockActive()) {
+            float[] wLight = new float[3];
+            imuTelemetry.getWorldLockedScreenLight(wLight);
+            volLightX = Math.max(0.01f, Math.min(0.99f, wLight[0]));
+            volLightY = Math.max(0.01f, Math.min(0.99f, wLight[1]));
+            volLightZ = Math.max(0.01f, Math.min(0.99f, wLight[2]));
+            syncVolumetricNative();
+            if (vfHud != null) {
+                runOnUiThread(() -> {
+                    if (vfHud != null) vfHud.setVolumetricState(volumetricMode > 0, volLightX, volLightY, volLightZ, volLightEv, VOL_MODE_LABELS[volumetricMode]);
+                });
+            }
+        }
+
         long now = System.currentTimeMillis();
         if (now - lastHudUpdateTimeMs < 120) return;
         lastHudUpdateTimeMs = now;

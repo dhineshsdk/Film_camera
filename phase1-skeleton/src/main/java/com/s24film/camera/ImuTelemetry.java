@@ -55,6 +55,15 @@ public class ImuTelemetry implements SensorEventListener {
     private int loggedGyroSamples = 0;
     private volatile float lastAx = 0.0f, lastAy = 9.81f, lastAz = 0.0f;
 
+    // 500 Hz World-Lock Quaternion Tracking
+    private final float[] currentQuat = new float[] {1f, 0f, 0f, 0f}; // w, x, y, z
+    private final float[] rotMatrix = new float[9];
+    private long lastGyroTimestampNs = 0L;
+    private volatile boolean worldLockActive = false;
+    private final float[] worldLightPos = new float[] {0f, 0f, 0f}; // world-space vector
+    private final float[] lockedQuat = new float[] {1f, 0f, 0f, 0f};
+    private final float[] invLockedMatrix = new float[9];
+
     public ImuTelemetry(Context context) {
         this.context = context;
         sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
@@ -143,6 +152,14 @@ public class ImuTelemetry implements SensorEventListener {
         int type = event.sensor.getType();
         if (type == Sensor.TYPE_GYROSCOPE_UNCALIBRATED || type == Sensor.TYPE_GYROSCOPE) {
             gyroCounter.incrementAndGet();
+            long nowNs = event.timestamp;
+            if (lastGyroTimestampNs > 0 && nowNs > lastGyroTimestampNs) {
+                float dt = (nowNs - lastGyroTimestampNs) * 1e-9f;
+                if (dt < 0.1f && event.values != null && event.values.length >= 3) {
+                    integrateGyro(event.values[0], event.values[1], event.values[2], dt);
+                }
+            }
+            lastGyroTimestampNs = nowNs;
             synchronized (logLock) {
                 if (gcsvWriter != null && event.values != null && event.values.length >= 3) {
                     if (logStartTimestampNs == 0) {
@@ -255,5 +272,83 @@ public class ImuTelemetry implements SensorEventListener {
 
     public int getGravityOrientation() {
         return gravityOrientation;
+    }
+
+    public void setWorldLock(boolean active, float screenX, float screenY, float screenZ) {
+        synchronized (currentQuat) {
+            worldLockActive = active;
+            if (active) {
+                System.arraycopy(currentQuat, 0, lockedQuat, 0, 4);
+                quatToMatrix(lockedQuat, invLockedMatrix);
+                transpose3x3(invLockedMatrix);
+                float sx = screenX - 0.5f;
+                float sy = screenY - 0.5f;
+                float sz = screenZ - 0.5f;
+                worldLightPos[0] = invLockedMatrix[0] * sx + invLockedMatrix[1] * sy + invLockedMatrix[2] * sz;
+                worldLightPos[1] = invLockedMatrix[3] * sx + invLockedMatrix[4] * sy + invLockedMatrix[5] * sz;
+                worldLightPos[2] = invLockedMatrix[6] * sx + invLockedMatrix[7] * sy + invLockedMatrix[8] * sz;
+            }
+        }
+    }
+
+    public boolean isWorldLockActive() {
+        return worldLockActive;
+    }
+
+    public void getWorldLockedScreenLight(float[] outPos) {
+        if (!worldLockActive || outPos == null || outPos.length < 3) return;
+        synchronized (currentQuat) {
+            quatToMatrix(currentQuat, rotMatrix);
+            float wx = worldLightPos[0];
+            float wy = worldLightPos[1];
+            float wz = worldLightPos[2];
+            outPos[0] = (rotMatrix[0] * wx + rotMatrix[1] * wy + rotMatrix[2] * wz) + 0.5f;
+            outPos[1] = (rotMatrix[3] * wx + rotMatrix[4] * wy + rotMatrix[5] * wz) + 0.5f;
+            outPos[2] = (rotMatrix[6] * wx + rotMatrix[7] * wy + rotMatrix[8] * wz) + 0.5f;
+        }
+    }
+
+    private void integrateGyro(float gx, float gy, float gz, float dt) {
+        float angle = (float) Math.sqrt(gx * gx + gy * gy + gz * gz) * dt;
+        if (angle < 1e-7f) return;
+        float halfAngle = angle * 0.5f;
+        float sinHalf = (float) Math.sin(halfAngle);
+        float scale = sinHalf / (angle / dt);
+        float dqW = (float) Math.cos(halfAngle);
+        float dqX = gx * scale;
+        float dqY = gy * scale;
+        float dqZ = gz * scale;
+
+        synchronized (currentQuat) {
+            float w = currentQuat[0], x = currentQuat[1], y = currentQuat[2], z = currentQuat[3];
+            float nw = w * dqW - x * dqX - y * dqY - z * dqZ;
+            float nx = w * dqX + x * dqW + y * dqZ - z * dqY;
+            float ny = w * dqY - x * dqZ + y * dqW + z * dqX;
+            float nz = w * dqZ + x * dqY - y * dqX + z * dqW;
+            float invNorm = 1.0f / (float) Math.sqrt(nw * nw + nx * nx + ny * ny + nz * nz);
+            currentQuat[0] = nw * invNorm;
+            currentQuat[1] = nx * invNorm;
+            currentQuat[2] = ny * invNorm;
+            currentQuat[3] = nz * invNorm;
+        }
+    }
+
+    private static void quatToMatrix(float[] q, float[] m) {
+        float w = q[0], x = q[1], y = q[2], z = q[3];
+        float x2 = x + x, y2 = y + y, z2 = z + z;
+        float xx = x * x2, xy = x * y2, xz = x * z2;
+        float yy = y * y2, yz = y * z2, zz = z * z2;
+        float wx = w * x2, wy = w * y2, wz = w * z2;
+
+        m[0] = 1f - (yy + zz); m[1] = xy - wz;        m[2] = xz + wy;
+        m[3] = xy + wz;        m[4] = 1f - (xx + zz); m[5] = yz - wx;
+        m[6] = xz - wy;        m[7] = yz + wx;        m[8] = 1f - (xx + yy);
+    }
+
+    private static void transpose3x3(float[] m) {
+        float t;
+        t = m[1]; m[1] = m[3]; m[3] = t;
+        t = m[2]; m[2] = m[6]; m[6] = t;
+        t = m[5]; m[5] = m[7]; m[7] = t;
     }
 }

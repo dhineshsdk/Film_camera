@@ -27,6 +27,8 @@ public class ViewfinderHud extends View {
         void onEvDrag(float stops);
         void onPinchLens(int dir);
         void onLightMoved(float u, float v, float z);
+        void onToggleWorldLock();
+        boolean isWorldLocked();
     }
 
     private static final int ACCENT = 0xFFFFC845;
@@ -50,6 +52,7 @@ public class ViewfinderHud extends View {
     private float lightU = 0.5f, lightV = 0.45f, lightZ = 0.35f;
     private float lightEv = 1.5f;
     private String volumetricLabel = "";
+    private long lastLightTapTimeMs = 0L;
     private final Paint lightOrb = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint lightRays = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint lightText = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -121,6 +124,28 @@ public class ViewfinderHud extends View {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 if (e.getY() < holeTop() || e.getY() > holeBottom()) return false;
+                if (volumetricOn) {
+                    float w = Math.max(1f, getWidth());
+                    float top = holeTop(), bot = holeBottom();
+                    float vh = Math.max(1f, bot - top);
+                    float cx = lightU * w;
+                    float cy = top + lightV * vh;
+                    float haloR = (22f + (1.0f - lightZ) * 22f) * d;
+                    float ddx = e.getX() - cx;
+                    float ddy = e.getY() - cy;
+                    if (ddx * ddx + ddy * ddy < haloR * haloR * 2.5f) {
+                        long nowMs = SystemClock.uptimeMillis();
+                        if (nowMs - lastLightTapTimeMs < 360) {
+                            if (host != null) {
+                                host.onToggleWorldLock();
+                                performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+                            }
+                            lastLightTapTimeMs = 0;
+                            return true;
+                        }
+                        lastLightTapTimeMs = nowMs;
+                    }
+                }
                 tracking = true;
                 dragging = pinching = pinchUsed = false;
                 downX = e.getX();
@@ -313,6 +338,12 @@ public class ViewfinderHud extends View {
             c.drawText(posText, tx, cy - 2 * d, lightText);
             if (!volumetricLabel.isEmpty()) {
                 c.drawText(volumetricLabel, tx, cy + 12 * d, lightText);
+            }
+            boolean locked = (host != null && host.isWorldLocked());
+            if (locked) {
+                lightText.setColor(0xFF00E5FF);
+                c.drawText("WORLD LOCKED (500Hz)", tx, cy + (volumetricLabel.isEmpty() ? 12 * d : 26 * d), lightText);
+                lightText.setColor(0xFFFFD54F);
             }
         }
     }
