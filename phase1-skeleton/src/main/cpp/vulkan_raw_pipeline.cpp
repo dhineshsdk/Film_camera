@@ -7,6 +7,7 @@
 #include "shaders/merge_spv.h"
 #include "shaders/wave32_volumetric_relight_spv.h"
 #include "shaders/wave32_halide_particles_spv.h"
+#include "shaders/wave32_collodion_fluid_spv.h"
 
 #include <cstdio>
 #include <cstring>
@@ -1174,6 +1175,26 @@ bool VulkanRawPipeline::createDescriptorLayoutAndPipelines() {
             }
             vkDestroyShaderModule(mDevice, partShaderModule, nullptr);
         }
+
+        // Create 1851 Wet-Plate Collodion & Daguerreotype compute pipeline (Wave32)
+        VkShaderModuleCreateInfo colSmInfo = {};
+        colSmInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        colSmInfo.codeSize = wave32_collodion_fluid_spv_size;
+        colSmInfo.pCode = wave32_collodion_fluid_spv;
+        VkShaderModule colShaderModule = VK_NULL_HANDLE;
+        if (vkCreateShaderModule(mDevice, &colSmInfo, nullptr, &colShaderModule) == VK_SUCCESS) {
+            VkComputePipelineCreateInfo colPipeInfo = {};
+            colPipeInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            colPipeInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            colPipeInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            colPipeInfo.stage.module = colShaderModule;
+            colPipeInfo.stage.pName = "main";
+            colPipeInfo.layout = mVolumetricPipelineLayout;
+            if (vkCreateComputePipelines(mDevice, mPipelineCache, 1, &colPipeInfo, nullptr, &mCollodionPipeline) == VK_SUCCESS) {
+                LOGI("Alchemical Collodion & Daguerreotype compute pipeline initialized (Wave32)");
+            }
+            vkDestroyShaderModule(mDevice, colShaderModule, nullptr);
+        }
     }
     LOGI("Startup: %u compute pipelines in %.1f ms (pipeline cache %s)", kStageCount,
          std::chrono::duration<float, std::milli>(std::chrono::high_resolution_clock::now() - compileStart).count(),
@@ -1920,6 +1941,7 @@ void VulkanRawPipeline::destroyComputeResources() {
     }
     if (mVolumetricPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mVolumetricPipeline, nullptr); mVolumetricPipeline = VK_NULL_HANDLE; }
     if (mParticlePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mParticlePipeline, nullptr); mParticlePipeline = VK_NULL_HANDLE; }
+    if (mCollodionPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(mDevice, mCollodionPipeline, nullptr); mCollodionPipeline = VK_NULL_HANDLE; }
     if (mVolumetricPipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(mDevice, mVolumetricPipelineLayout, nullptr); mVolumetricPipelineLayout = VK_NULL_HANDLE; }
     if (mPipelineCache != VK_NULL_HANDLE) {
         savePipelineCache();   // picks up the video encode pipeline if it was built this session
@@ -3112,7 +3134,12 @@ bool VulkanRawPipeline::masterFinish(const float* disparity, const float* matte,
         depthUpMs = ms(t0);
 
         if (mVolumetricEnabled.load()) {
-            VkPipeline activePipe = (mVolumetricPc.modeParams[0] >= 5.5f) ? mParticlePipeline : mVolumetricPipeline;
+            VkPipeline activePipe = mVolumetricPipeline;
+            if (mVolumetricPc.modeParams[0] >= 7.5f) {
+                activePipe = mCollodionPipeline;
+            } else if (mVolumetricPc.modeParams[0] >= 5.5f) {
+                activePipe = mParticlePipeline;
+            }
             if (activePipe != VK_NULL_HANDLE) {
                 auto tVol = std::chrono::high_resolution_clock::now();
                 beginCmd();

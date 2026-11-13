@@ -1,0 +1,197 @@
+#version 450
+#pragma shader_stage(compute)
+
+// =============================================================================
+// S24+ Exynos 2400 (Xclipse 940 AMD RDNA 3) Wave32
+// MOONSHOT I: Alchemical Photochemistry & Wet-Plate Collodion / Daguerreotype
+//
+// 1. 1851 Wet-Plate Collodion (Tintype / Ambrotype):
+//    - 2D Viscous ether/alcohol fluid dynamics driven by 500 Hz accelerometer gravity.
+//    - Real-time collodion drying front, corner pooling & "oyster shell" tear marks.
+//    - Historical orthochromatic / UV spectral sensitivity (blind to red, hyper-blue).
+//    - Lavender oil / sandarac varnish warm asphaltum split-toning.
+//
+// 2. 1839 Mercury Daguerreotype:
+//    - Micro-crystalline mercury-silver amalgam scattering model.
+//    - Specular angle-dependent positive/negative inversion responding to device tilt.
+// =============================================================================
+
+layout(local_size_x = 8, local_size_y = 4) in; // 32 threads = exactly 1 Wave32 subgroup on RDNA3
+
+layout(binding = 0, rgba16f) uniform readonly image2D u_input_image;
+layout(binding = 1, rgba16f) uniform writeonly image2D u_output_image;
+layout(binding = 2) uniform sampler2D u_disparity_map; // continuous disparity D in [0, 1]
+
+layout(push_constant) uniform CollodionPushConstants {
+    vec4 u_lightPos;     // xy: gravity (gx, gy), z: plateTilt, w: time
+    vec4 u_lightColor;   // x: evaporation, y: silverPurity, z: tearStrength, w: varnishAmber
+    vec4 u_fogColor;     // xy: resolution (width, height), zw: unused
+    vec4 u_params;       // x: exposureEv, yzw: unused
+    vec4 u_modeParams;   // x: preset (8=Tintype, 9=Ambrotype, 10=Daguerreotype), yzw: unused
+} pc;
+
+// Procedural pseudo-random hash
+float hash21(vec2 p) {
+    p = fract(p * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+// 2D Simplex/Perlin-style continuous noise for fluid turbulence
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Fractal Brownian Motion for collodion emulsion thickness
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    vec2 shift = vec2(100.0);
+    mat2 rot = mat2(cos(0.5), sin(0.5), -sin(0.5), cos(0.5));
+    for (int i = 0; i < 4; ++i) {
+        v += a * noise(p);
+        p = rot * p * 2.0 + shift;
+        a *= 0.5;
+    }
+    return v;
+}
+
+void main() {
+    vec2 res = pc.u_fogColor.xy;
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= int(res.x) || coord.y >= int(res.y)) {
+        return;
+    }
+
+    vec2 uv = (vec2(coord) + 0.5) / res;
+    vec4 sceneColor = imageLoad(u_input_image, coord);
+
+    vec2 u_gravity = pc.u_lightPos.xy;
+    float u_plate_tilt = pc.u_lightPos.z;
+    float u_time = pc.u_lightPos.w;
+
+    float u_evaporation = pc.u_lightColor.x;
+    float u_silver_purity = (pc.u_lightColor.y > 0.01) ? pc.u_lightColor.y : 1.0;
+    float u_tear_strength = pc.u_lightColor.z;
+    float u_varnish_amber = pc.u_lightColor.w;
+
+    float u_exposure_ev = pc.u_params.x;
+    uint u_mode = uint(pc.u_modeParams.x); // 8=Tintype, 9=Ambrotype, 10=Daguerreotype
+
+    // Apply exposure scale in linear ACEScg
+    float expScale = exp2(u_exposure_ev);
+    vec3 linearRgb = max(vec3(0.0), sceneColor.rgb * expScale);
+
+    // -------------------------------------------------------------------------
+    // 1. Historical Orthochromatic UV/Blue Sensitivity
+    // Wet-plate collodion was completely blind to red (>560nm) and hyper-reactive
+    // to blue and near-ultraviolet photons (<450nm).
+    // -------------------------------------------------------------------------
+    float orthoExposure = 0.03 * linearRgb.r + 0.27 * linearRgb.g + 0.70 * linearRgb.b;
+
+    // -------------------------------------------------------------------------
+    // 2. Viscous Collodion Fluid Dynamics (500 Hz Accelerometer Gravity Driven)
+    // -------------------------------------------------------------------------
+    vec2 grav = u_gravity;
+    if (length(grav) < 0.01) grav = vec2(0.0, 1.0); // default downward gravity
+    vec2 flowDir = normalize(grav);
+
+    // Flow coordinates along gravity axis
+    float flowCoord = dot(uv - 0.5, flowDir);
+    float perpCoord = dot(uv - 0.5, vec2(-flowDir.y, flowDir.x));
+
+    // Dynamic wave advection front (diminishes as collodion evaporates/dries)
+    float wavePhase = flowCoord * 14.0 - u_time * 2.5;
+    float fluidWave = sin(wavePhase) * (1.0 - u_evaporation * 0.85);
+
+    // Corner puddling (liquid pools in bottom corners dictated by tilt)
+    vec2 cornerDist = abs(uv - 0.5) * 2.0;
+    float cornerWeight = pow(max(cornerDist.x, cornerDist.y), 4.0);
+    float cornerPool = smoothstep(0.65, 0.98, cornerWeight) * max(0.0, dot(uv - 0.5, flowDir));
+
+    // "Oyster shell" chemical tear marks (drying meniscus lines)
+    float tearNoise = fbm(uv * 18.0 + flowDir * 1.5);
+    float oysterRing = fract(flowCoord * 22.0 + tearNoise * 0.45);
+    float tearLine = smoothstep(0.88, 0.96, oysterRing) * u_tear_strength * (1.0 - u_evaporation * 0.5);
+
+    // Total chemical collodion emulsion thickness H(u, v)
+    float thickness = 1.0 + (cornerPool * 1.4 + fluidWave * 0.15 + tearLine * 0.35 + tearNoise * 0.2);
+
+    // -------------------------------------------------------------------------
+    // 3. Sensitometric Silver Halide Response Curve (Steep Wet-Plate Gamma)
+    // -------------------------------------------------------------------------
+    // Modulate local exposure by collodion thickness
+    float effectiveLogE = log2(max(1e-4, orthoExposure * thickness * u_silver_purity)) * 0.3010299956639812;
+    
+    // Asymmetric Hurter & Driffield curve for wet-plate silver
+    float toe = 1.0 / (1.0 + exp(-3.8 * (effectiveLogE + 0.4)));
+    float shoulder = 1.0 - exp(-2.2 * max(0.0, effectiveLogE + 0.8));
+    float silverDensity = mix(toe, shoulder, 0.55);
+
+    // Micro-crystallization plate grain (fine filamentary silver + ether bubbles)
+    float microGrain = (hash21(uv * res + fract(u_time)) - 0.5) * 0.08 * (1.0 - silverDensity * 0.5);
+    silverDensity = clamp(silverDensity + microGrain, 0.0, 1.0);
+
+    vec3 finalColor = vec3(0.0);
+
+    // -------------------------------------------------------------------------
+    // 4. Mode Selection: Tintype vs. Ambrotype vs. Daguerreotype
+    // -------------------------------------------------------------------------
+    if (u_mode <= 8u) {
+        // --- 1851 WET-PLATE TINTYPE (Black Iron Plate + Gum Sandarac Varnish) ---
+        // Shadows: Deep bituminous asphaltum black/brown
+        // Highlights: Creamy warm silver-white
+        vec3 shadowAsphaltum = vec3(0.05, 0.035, 0.02) * (1.0 + u_varnish_amber * 0.5);
+        vec3 midtoneSepia     = vec3(0.42, 0.34, 0.25) * (1.0 + u_varnish_amber * 0.3);
+        vec3 highlightSilver  = vec3(0.96, 0.94, 0.89);
+
+        vec3 plateColor = mix(shadowAsphaltum, midtoneSepia, smoothstep(0.0, 0.5, silverDensity));
+        plateColor = mix(plateColor, highlightSilver, smoothstep(0.5, 1.0, silverDensity));
+
+        // Edge vignette from plate holder clips
+        float edgeVignette = smoothstep(0.98, 0.75, max(cornerDist.x, cornerDist.y));
+        plateColor *= edgeVignette;
+
+        finalColor = plateColor;
+
+    } else if (u_mode == 9u) {
+        // --- 1854 AMBROTYPE (Positive on Clear/Ruby Glass with Black Velvet Backing) ---
+        // Silvery-violet highlights over rich obsidian black
+        vec3 obsidianBase = vec3(0.015, 0.015, 0.022);
+        vec3 silverHighlights = vec3(0.92, 0.94, 0.98);
+        vec3 plateColor = mix(obsidianBase, silverHighlights, silverDensity);
+        finalColor = plateColor;
+
+    } else {
+        // --- 1839 MERCURY DAGUERREOTYPE (Polished Silver Mirror with Mercury Amalgam) ---
+        // Light scattering off microscopic mercury-silver crystals is non-Lambertian.
+        // Tilting the plate inverts positive into a shimmering, reflective negative!
+        vec3 positiveImage = vec3(silverDensity);
+        vec3 negativeImage = vec3(1.0 - silverDensity);
+
+        // Calculate specular reflection based on plate tilt angle and surface wave
+        float specularWave = sin(uv.x * 12.0 + uv.y * 8.0) * 0.08;
+        float reflectionTerm = u_plate_tilt + specularWave;
+
+        // Positive/Negative threshold transition with metallic mercury sheen
+        float invertFactor = smoothstep(-0.25, 0.35, reflectionTerm);
+        vec3 daguerreotypeColor = mix(positiveImage, negativeImage, invertFactor);
+
+        // Metallic silver-blue / warm bronze specular sheen
+        vec3 mercurySheen = vec3(0.85, 0.88, 0.95);
+        vec3 bronzeSheen  = vec3(0.95, 0.88, 0.78);
+        vec3 metallicTint = mix(bronzeSheen, mercurySheen, smoothstep(-0.5, 0.5, u_plate_tilt));
+
+        daguerreotypeColor *= metallicTint;
+        finalColor = daguerreotypeColor;
+    }
+
+    imageStore(u_output_image, coord, vec4(finalColor, sceneColor.a));
+}

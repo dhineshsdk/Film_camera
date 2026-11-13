@@ -171,7 +171,10 @@ public class MainActivity extends Activity implements
         "DA-4: Delta",
         "DA-5: WKW",
         "3D Light",
-        "Halide Particles"
+        "Halide Particles",
+        "Tintype 1851",
+        "Ambrotype",
+        "Daguerreotype"
     };
     private long lastBatteryReadMs = 0;
     private float lastBatteryTempC = 0f;
@@ -697,7 +700,7 @@ public class MainActivity extends Activity implements
     }
 
     private void cycleVolumetricMode() {
-        applyVolumetricMode((volumetricMode + 1) % 8, true);
+        applyVolumetricMode((volumetricMode + 1) % VOL_MODE_LABELS.length, true);
     }
 
     private void syncVolumetricNative() {
@@ -712,6 +715,15 @@ public class MainActivity extends Activity implements
             mix = 0.0f;
         } else if (volumetricMode == 7) {
             preset = 6; // Halide Particles
+            mix = 1.0f;
+        } else if (volumetricMode == 8) {
+            preset = 8; // Tintype 1851 (Wet-Plate Collodion)
+            mix = 1.0f;
+        } else if (volumetricMode == 9) {
+            preset = 9; // Ambrotype
+            mix = 1.0f;
+        } else if (volumetricMode == 10) {
+            preset = 10; // Daguerreotype 1839
             mix = 1.0f;
         } else {
             preset = 0;

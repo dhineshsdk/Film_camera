@@ -156,6 +156,30 @@ final class DarkroomProcessor {
                         outR = cr * (0.8f + curl * 0.3f) + 40f * lightTerm;
                         outG = cg * (0.8f + curl * 0.3f) + 20f * lightTerm;
                         outB = cb * (0.8f + curl * 0.3f);
+                    } else if (p.depthPreset == 8) { // Tintype 1851 (Wet Plate Collodion)
+                        float ortho = (cr * 0.03f + cg * 0.27f + cb * 0.70f) / 255.0f;
+                        float cornerDist = (float) Math.max(Math.abs((float) x / w - 0.5f), Math.abs((float) y / h - 0.5f)) * 2.0f;
+                        float pool = (float) Math.pow(cornerDist, 3.5f) * 0.4f;
+                        float sDensity = Math.min(1.0f, (float) Math.pow(ortho * (1.0f + pool), 1.6f) * lightTerm);
+                        float clipVig = cornerDist > 0.92f ? (1.0f - (cornerDist - 0.92f) * 10.0f) : 1.0f;
+                        clipVig = Math.max(0.0f, clipVig);
+                        outR = (12f + sDensity * 235f) * clipVig;
+                        outG = (9f + sDensity * 230f) * clipVig;
+                        outB = (5f + sDensity * 220f) * clipVig;
+                    } else if (p.depthPreset == 9) { // Ambrotype (Glass Plate)
+                        float ortho = (cr * 0.03f + cg * 0.27f + cb * 0.70f) / 255.0f;
+                        float sDensity = Math.min(1.0f, (float) Math.pow(ortho, 1.8f) * lightTerm);
+                        outR = 4f + sDensity * 230f;
+                        outG = 4f + sDensity * 235f;
+                        outB = 6f + sDensity * 250f;
+                    } else if (p.depthPreset == 10) { // Daguerreotype 1839 (Mercury Mirror)
+                        float sDensity = Math.min(1.0f, (float) Math.pow(lum, 1.5f) * lightTerm);
+                        float tilt = (p.lightX - 0.5f) * 2.0f;
+                        float mirrorFactor = Math.max(0.0f, Math.min(1.0f, (tilt + 0.5f)));
+                        float dagLum = sDensity * (1.0f - mirrorFactor) + (1.0f - sDensity) * mirrorFactor;
+                        outR = dagLum * 235f;
+                        outG = dagLum * 230f;
+                        outB = dagLum * 225f;
                     }
 
                     px[i] = 0xFF000000 | (clamp((int) (cr * (1f - mixAmt) + outR * mixAmt)) << 16)
