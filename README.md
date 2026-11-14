@@ -2,7 +2,7 @@
 
 Native Android film-camera project targeting the Samsung Galaxy S24+ (Exynos 2400). Java Camera2 acquisition feeds a C++20/Vulkan renderer, with a 243-profile authored look catalogue, photo editing, and HEVC recording.
 
-**Development checkpoint, 15 November 2026: this branch builds, but photo capture currently fails on the tested phone with `Operation not permitted`. Do not treat it as a release.** The failure is diagnosed in [the current engineering handoff](docs/CURRENT_ENGINEERING_HANDOFF.md).
+**Development checkpoint, 15 November 2026:** the scoped-storage capture regression is fixed and real JPEG saves have been verified on the phone. Bounded camera recovery and stale-session guards are included. This remains a development build; export, recovery under all failure conditions, and sustained recording need further device validation. See [the current engineering handoff](docs/CURRENT_ENGINEERING_HANDOFF.md).
 
 Start here:
 

@@ -4,7 +4,20 @@ Updated 15 November 2026. Branch: `codex/clean-start-2026-11-14`.
 
 This checkpoint preserves the local integration history through `7652504`, including eleven commits previously ahead of the remote integration branch, plus the implementation below. Work happened in a separate checkout; no merge to `main` is intended by this push.
 
-## Fix capture storage first
+## Latest fix: storage and camera recovery
+
+The storage regression below is now fixed. `MediaStoreOutput` owns a pending image/video row, provides duplicated writable descriptors, syncs and validates nonempty output before publication, and removes only its own unpublished row on failure. Capture JPEG, optional DNG, photo export and video trimming now use it. Capture manifests are saved in app-private storage. The historical draft patch is superseded by the implementation.
+
+The updated APK was installed on the SM-S926B. Two real JPEG captures saved successfully: the final combined build produced an 8,534,491-byte photograph in DCIM/S24Film. The preview continued delivering frames during testing without lens-button resets. Photo/video export integration compiles and host recipe checks pass; their MediaStore behavior and optional DNG still need dedicated device coverage.
+
+Camera errors previously closed the camera without reopening it. Error/disconnection callbacks now request bounded automatic recovery. A frame watchdog respects exposure duration and active stacks, explicit close/pause invalidates retries, and stale readers/devices cannot overwrite the current session. Retries stop after three failures, replenished only after ten seconds of arriving frames or an explicit lens selection. Active recording is stopped on interruption before reconnecting. The retry policy has host checks; exhaustive hardware fault-injection and long-run testing remain pending. This is mitigation for the observed freeze path, not proof every possible HAL/GPU freeze is eliminated.
+
+Installed fix source fingerprint: `64d3a088990297a11f4d7d58ef90a4270d0f606647628402ee4823653d23edd1`.
+APK SHA-256: `308c625c170b9c52cadea47102024dc84678a526840dc1304caa8fda9b7e4682`.
+
+The following sections describe the earlier failure/checkpoint and remain as historical context; this section supersedes their storage-fix status.
+
+## Historical capture storage failure
 
 **Reproduced on the connected SM-S926B: taking a photo reports `Capture Error: Operation not permitted`.** The device log identifies `DngSaver.SaveTask.run`, at the call to `File.createTempFile` in the public DCIM directory:
 

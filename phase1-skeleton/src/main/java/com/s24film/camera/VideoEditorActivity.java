@@ -292,7 +292,7 @@ public final class VideoEditorActivity extends Activity {
         boolean selectedSound = keepAudio;
         worker.execute(() -> {
             try {
-                File copy = VideoTrimExporter.export(source, selected, selectedSound, cancelled, percent -> {
+                File copy = VideoTrimExporter.export(getApplicationContext(), source, selected, selectedSound, cancelled, percent -> {
                     if (percent == lastPercent) return;
                     lastPercent = percent;
                     ui.post(() -> { if (!destroyed && exporting && !cancelled.get()) status.setText("Exporting copy: " + percent + "%"); });

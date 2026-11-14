@@ -1,5 +1,8 @@
 package com.s24film.camera;
 
+import android.content.Context;
+import java.io.FileDescriptor;
+
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
@@ -112,22 +115,22 @@ final class VideoTrimExporter {
         } finally { extractor.release(); }
     }
 
-    static File export(Clip clip, VideoTrimPlan plan, AtomicBoolean cancel, Progress progress) throws IOException {
-        return export(clip, plan, true, cancel, progress);
+    static File export(Context context, Clip clip, VideoTrimPlan plan, AtomicBoolean cancel, Progress progress) throws IOException {
+        return export(context, clip, plan, true, cancel, progress);
     }
 
     static boolean includeAudio(boolean requested, boolean sourceHasAudio, boolean rangeHasAudio) {
         return requested && sourceHasAudio && rangeHasAudio;
     }
 
-    static File export(Clip clip, VideoTrimPlan plan, boolean keepAudio, AtomicBoolean cancel, Progress progress) throws IOException {
+    static File export(Context context, Clip clip, VideoTrimPlan plan, boolean keepAudio, AtomicBoolean cancel, Progress progress) throws IOException {
         clip.checkSource();
         checkCancelled(cancel);
         // Reject stale/forged ranges rather than quietly starting between keyframes.
         VideoTrimPlan expected = VideoTrimPlan.snap(plan.startUs, plan.endUs, clip.syncUs, clip.endUs);
         if (expected.startUs != plan.startUs || expected.endUs != plan.endUs)
             throw new IOException("Choose a keyframe range");
-        File temp = null;
+        MediaStoreOutput output = null;
         MediaExtractor extractor = new MediaExtractor();
         MediaMuxer muxer = null;
         boolean muxerStarted = false;
@@ -140,10 +143,10 @@ final class VideoTrimExporter {
             String name = clip.source.getName();
             int dot = name.lastIndexOf('.');
             String base = dot > 0 ? name.substring(0, dot) : name;
-            File dest = new File(clip.source.getParentFile(), base + "_trim_"
+            File desired = new File(clip.source.getParentFile(), base + "_trim_"
                     + java.util.UUID.randomUUID().toString().substring(0, 12) + ".mp4");
-            temp = File.createTempFile(".trim-", ".tmp", clip.source.getParentFile());
-            muxer = new MediaMuxer(temp.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            output = MediaStoreOutput.begin(context, desired, "video/mp4");
+            muxer = new MediaMuxer(output.fileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             muxer.setOrientationHint(clip.rotation);
             int[] sourceTracks = withAudio ? new int[]{clip.videoTrack, clip.audioTrack} : new int[]{clip.videoTrack};
             int[] destTracks = new int[sourceTracks.length];
@@ -217,13 +220,10 @@ final class VideoTrimExporter {
             checkCancelled(cancel);
             muxer.stop(); muxerStarted = false;
             muxer.release(); muxer = null;
-            try (FileOutputStream sync = new FileOutputStream(temp, true)) { sync.getFD().sync(); }
-            verifyCopy(temp, withAudio, plan.endUs - plan.startUs, cancel);
+            verifyCopy(output.fileDescriptor(), withAudio, plan.endUs - plan.startUs, cancel);
             clip.checkSource();
             checkCancelled(cancel);
-            if (dest.exists() || !temp.renameTo(dest)) throw new IOException("Cannot publish trimmed copy");
-            temp = null;
-            return dest;
+            return output.publish();
         } catch (IllegalArgumentException | IllegalStateException e) {
             throw new IOException("This clip could not be copied safely", e);
         } finally {
@@ -232,7 +232,8 @@ final class VideoTrimExporter {
                 if (muxerStarted) try { muxer.stop(); } catch (RuntimeException ignored) { }
                 try { muxer.release(); } catch (RuntimeException ignored) { }
             }
-            if (temp != null) temp.delete();
+            // Release the muxer before closing the owned descriptor/deleting an aborted pending row.
+            if (output != null) output.close();
         }
     }
 
@@ -258,11 +259,11 @@ final class VideoTrimExporter {
         } finally { extractor.unselectTrack(track); }
     }
 
-    private static void verifyCopy(File source, boolean withAudio, long expectedDurationUs,
+    private static void verifyCopy(FileDescriptor descriptor, boolean withAudio, long expectedDurationUs,
                                    AtomicBoolean cancel) throws IOException {
         MediaExtractor check = new MediaExtractor();
         try {
-            check.setDataSource(source.getAbsolutePath());
+            check.setDataSource(descriptor);
             if (check.getTrackCount() != (withAudio ? 2 : 1)) throw new IOException("Export tracks could not be verified");
             boolean foundVideo = false;
             for (int i = 0; i < check.getTrackCount(); i++) {

@@ -234,16 +234,14 @@ public class DngSaver {
 
             long dngBytes = 0;
             long jpgBytes = 0;
-            File partialDng = null;
-            File partialJpg = null;
 
             try {
                 // 1. Optional RAW DNG (off by default: the developed film JPEG is the output)
                 if (keepDng && characteristics != null && captureResult != null) {
                     try {
-                        partialDng = File.createTempFile(".raw-", ".partial", dir);
-                        try (DngCreator dngCreator = new DngCreator(characteristics, captureResult);
-                             FileOutputStream fos = new FileOutputStream(partialDng)) {
+                        try (MediaStoreOutput output = MediaStoreOutput.begin(context, outDng, "image/x-adobe-dng");
+                             DngCreator dngCreator = new DngCreator(characteristics, captureResult);
+                             FileOutputStream fos = output.openStream()) {
                             Integer sensorOrient = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
                             Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
                             boolean isFront = (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT);
@@ -261,13 +259,12 @@ public class DngSaver {
                             fos.flush();
                             fos.getFD().sync();
                             long elapsed = System.currentTimeMillis() - start;
-                            dngBytes = partialDng.length();
+                            outDng = output.publish();
+                            dngBytes = outDng.length();
                             Log.i(TAG, "Saved DNG: " + outDng.getAbsolutePath() + " (" + (dngBytes / (1024 * 1024)) + " MB, exif " + exifOrient + ") in " + elapsed + " ms");
                         }
-                        CaptureManifest.publish(partialDng, outDng);
                     } catch (Throwable t) {
                         Log.e(TAG, "DngCreator failed to save DNG: " + t.getMessage(), t);
-                        if (partialDng != null) partialDng.delete();
                         dngBytes = 0;
                     }
                 }
@@ -324,13 +321,13 @@ public class DngSaver {
                     } catch (Throwable t) {
                         Log.w(TAG, "EXIF build failed: " + t.getMessage());
                     }
-                    partialJpg = File.createTempFile(".jpeg-", ".partial", dir);
-                    try (FileOutputStream jfos = new FileOutputStream(partialJpg)) {
-                        writeJpegWithExif(jfos, jpeg.data(), jpeg.size(), exifSeg);
-                        jfos.flush();
-                        jfos.getFD().sync();
+                    try (MediaStoreOutput output = MediaStoreOutput.begin(context, outJpg, "image/jpeg")) {
+                        try (FileOutputStream jfos = output.openStream()) {
+                            writeJpegWithExif(jfos, jpeg.data(), jpeg.size(), exifSeg);
+                            jfos.flush(); jfos.getFD().sync();
+                        }
+                        outJpg = output.publish();
                     }
-                    CaptureManifest.publish(partialJpg, outJpg);
                     jpeg = null;
                     jpgBytes = outJpg.length();
                     if (jpgBytes <= 0) throw new java.io.IOException("Published JPEG is missing or empty");
@@ -351,7 +348,9 @@ public class DngSaver {
                         captureResult != null ? captureResult.get(CaptureResult.SENSOR_TIMESTAMP) : null,
                         rotationDeg, stockShortName, ratedExposureIndex,
                         isMaster ? "master" : "viewfinder");
-                    CaptureManifest.write(new File(dir, outJpg.getName() + ".capture.json"), json);
+                    File manifests = new File(context.getFilesDir(), "capture-manifests");
+                    if (!manifests.isDirectory() && !manifests.mkdirs()) throw new java.io.IOException("Cannot create metadata directory");
+                    CaptureManifest.write(new File(manifests, outJpg.getName() + ".capture.json"), json);
                 } catch (Throwable metadataError) {
                     Log.w(TAG, "JPEG saved, but capture sidecar could not be saved", metadataError);
                 }
@@ -391,8 +390,6 @@ public class DngSaver {
             } finally {
                 masterRgba = null;
                 gain = null;
-                if (partialJpg != null) partialJpg.delete();
-                if (partialDng != null) partialDng.delete();
                 try {
                     rawImage.close();
                 } catch (Throwable ignored) {}

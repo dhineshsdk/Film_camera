@@ -535,7 +535,6 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         SaveJob(EditorActivity a, DarkroomProcessor.Params p) { this.a = a; this.p = p; }
         @Override public void run() {
             String msg;
-            File temporary = null;
             Bitmap full = null, out = null;
             try {
                 full = decode(a.file.getAbsolutePath(), 4096);
@@ -544,26 +543,30 @@ public class EditorActivity extends Activity implements View.OnClickListener,
                 String name = a.file.getName();
                 int dot = name.lastIndexOf('.');
                 String base = dot > 0 ? name.substring(0, dot) : name;
-                File dest = new File(a.file.getParentFile(), base + "_ed_"
+                File desired = new File(a.file.getParentFile(), base + "_ed_"
                         + java.util.UUID.randomUUID().toString().substring(0, 12) + ".jpg");
-                temporary = File.createTempFile(".edit-", ".tmp", a.file.getParentFile());
-                try (FileOutputStream fos = new FileOutputStream(temporary)) {
-                    if (!out.compress(Bitmap.CompressFormat.JPEG, 95, fos))
-                        throw new IOException("JPEG export failed");
-                    fos.flush(); fos.getFD().sync();
+                File dest;
+                try (MediaStoreOutput output = MediaStoreOutput.begin(a.getApplicationContext(), desired, "image/jpeg")) {
+                    try (FileOutputStream fos = output.openStream()) {
+                        if (!out.compress(Bitmap.CompressFormat.JPEG, 95, fos))
+                            throw new IOException("JPEG export failed");
+                        fos.flush();
+                        fos.getFD().sync();
+                    }
+                    // Verify the pending JPEG through its owned descriptor before making it visible.
+                    android.system.Os.lseek(output.fileDescriptor(), 0, android.system.OsConstants.SEEK_SET);
+                    BitmapFactory.Options bounds = new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    BitmapFactory.decodeFileDescriptor(output.fileDescriptor(), null, bounds);
+                    if (bounds.outWidth != out.getWidth() || bounds.outHeight != out.getHeight()
+                            || !"image/jpeg".equals(bounds.outMimeType)) throw new IOException("JPEG verification failed");
+                    dest = output.publish();
                 }
-                if (temporary.length() <= 0 || dest.exists() || !temporary.renameTo(dest))
-                    throw new IOException("Cannot publish edited copy");
-                temporary = null;
-                try {
-                    MediaScannerConnection.scanFile(a, new String[]{dest.getAbsolutePath()}, null, null);
-                } catch (RuntimeException ignored) { /* The copy is already published. */ }
                 // The published copy has its own identity; the pixels already contain these edits.
                 msg = "Saved copy: " + dest.getName();
             } catch (Exception | OutOfMemoryError e) {
                 msg = "Could not export copy";
             } finally {
-                if (temporary != null) temporary.delete();
                 if (out != null && out != full) out.recycle();
                 if (full != null) full.recycle();
             }

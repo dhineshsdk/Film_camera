@@ -15,7 +15,7 @@ $source = Join-Path $root 'phase1-skeleton\src\main\java\com\s24film\camera'
 & "$JavaBin\javac.exe" -encoding UTF-8 -cp "$JsonJar;$AndroidJar" -d $out `
     "$PSScriptRoot\photo-edit-tests\AtomicFile.java" `
     "$source\DarkroomProcessor.java" "$source\PhotoEditRecipe.java" "$source\PhotoStyle.java" "$source\PhotoEditHistory.java" `
-    "$source\EditorActivity.java" "$source\AudioCymatics.java" "$source\CosmicMuonDetector.java" `
+    "$source\MediaStoreOutput.java" "$source\EditorActivity.java" "$source\AudioCymatics.java" "$source\CosmicMuonDetector.java" `
     "$PSScriptRoot\photo-edit-tests\PhotoEditRecipeTest.java" "$PSScriptRoot\photo-edit-tests\PhotoStyleTest.java" `
     "$PSScriptRoot\photo-edit-tests\PhotoEditHistoryTest.java"
 if ($LASTEXITCODE -ne 0) { throw 'Recipe test compilation failed' }

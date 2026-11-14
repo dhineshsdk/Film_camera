@@ -39,6 +39,7 @@ public class CameraEngine {
     private static final String TAG = "S24FilmCamera";
 
     public interface FrameCallback {
+        default void onCameraRecovery(String message) {}
         void onFrameRendered(String camId, int width, int height, int stride, int cfa,
                              double cameraFps, float vulkanMs, int activeOrient);
     }
@@ -300,6 +301,54 @@ public class CameraEngine {
         return cameraDevice != null;
     }
 
+    private volatile boolean cameraWanted;
+    private final java.util.concurrent.atomic.AtomicLong cameraEpoch = new java.util.concurrent.atomic.AtomicLong();
+    private final CameraRecoveryPolicy recoveryPolicy = new CameraRecoveryPolicy();
+    private boolean recoveryScheduled;
+    private volatile long lastPreviewFrameMs;
+    private long previewOpenedMs;
+    private final Runnable previewHealth = new PreviewHealthTask(this);
+
+    private void requestRecovery(String reason) {
+        if (!cameraWanted || cameraHandler == null || recoveryScheduled) return;
+        long delay = recoveryPolicy.nextDelay(android.os.SystemClock.uptimeMillis());
+        closeCameraInternal();
+        if (delay < 0) {
+            Log.e(TAG, "Camera recovery budget exhausted: " + reason);
+            frameCallback.onCameraRecovery("Camera unavailable. Tap a lens to retry.");
+            return;
+        }
+        recoveryScheduled = true;
+        Log.w(TAG, "Recovering camera in " + delay + " ms: " + reason);
+        frameCallback.onCameraRecovery("Reconnecting camera...");
+        cameraHandler.postDelayed(new RecoverCameraTask(this, cameraEpoch.get()), delay);
+    }
+
+    static final class RecoverCameraTask implements Runnable {
+        final CameraEngine e; final long epoch;
+        RecoverCameraTask(CameraEngine e, long epoch) { this.e = e; this.epoch = epoch; }
+        @Override public void run() {
+            if (!e.cameraWanted || epoch != e.cameraEpoch.get()) return;
+            e.recoveryScheduled = false;
+            e.openCameraInternal(e.lastRequestedCameraId == null ? "0" : e.lastRequestedCameraId);
+        }
+    }
+
+    static final class PreviewHealthTask implements Runnable {
+        final CameraEngine e;
+        PreviewHealthTask(CameraEngine e) { this.e = e; }
+        @Override public void run() {
+            if (!e.cameraWanted || e.cameraHandler == null || e.recoveryScheduled) return;
+            long last = e.lastPreviewFrameMs;
+            long elapsed = android.os.SystemClock.uptimeMillis() - (last == 0 ? e.previewOpenedMs : last);
+            if (!e.stackActive && elapsed > CameraRecoveryPolicy.stallTimeout(e.currentExposureNs, last != 0)) {
+                e.requestRecovery("preview frame timeout");
+                return;
+            }
+            e.cameraHandler.postDelayed(this, 1500);
+        }
+    }
+
     public synchronized void start() {
         if (debugControl == null) {
             debugControl = new DebugControl(this);
@@ -355,15 +404,17 @@ public class CameraEngine {
     static class OpenCameraTask implements Runnable {
         private final CameraEngine engine;
         private final String cameraId;
+        private final long epoch;
 
         OpenCameraTask(CameraEngine engine, String cameraId) {
             this.engine = engine;
             this.cameraId = cameraId;
+            this.epoch = engine.cameraEpoch.get();
         }
 
         @Override
         public void run() {
-            engine.openCameraInternal(cameraId);
+            if (engine.cameraWanted && epoch == engine.cameraEpoch.get()) engine.openCameraInternal(cameraId);
         }
     }
 
@@ -390,6 +441,10 @@ public class CameraEngine {
     }
 
     public synchronized void openCamera(final String cameraId) {
+        cameraWanted = true;
+        cameraEpoch.incrementAndGet();
+        recoveryPolicy.reset();
+        recoveryScheduled = false;
         // A ROT override is for one lens; a lens change starts upright again (issue 4).
         if (lastRequestedCameraId != null && !lastRequestedCameraId.equals(cameraId)) {
             manualRotationOffset = 0;
@@ -403,12 +458,16 @@ public class CameraEngine {
     }
 
     public void closeCamera() {
+        cameraWanted = false;
+        cameraEpoch.incrementAndGet();
         if (cameraHandler != null) {
             cameraHandler.post(new CloseCameraTask(this));
         }
     }
 
     public void closeCameraSync(long timeoutMs) {
+        cameraWanted = false;
+        cameraEpoch.incrementAndGet();
         if (cameraHandler != null) {
             final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
             cameraHandler.post(() -> {
@@ -425,9 +484,12 @@ public class CameraEngine {
     }
 
     private void openCameraInternal(String requestedId) {
+        if (!cameraWanted) return;
         try {
             closeCameraInternal();
 
+            previewOpenedMs = android.os.SystemClock.uptimeMillis();
+            lastPreviewFrameMs = 0;
             String openDeviceId = requestedId;
             physicalSubId = null;
             VulkanRenderer.nativeRingReset();
@@ -505,9 +567,13 @@ public class CameraEngine {
             cameraManager.openCamera(openDeviceId,
                 new DeviceStateCallback(this, companionSurface, rawImageReader, physicalSubId),
                 cameraHandler);
+            cameraHandler.postDelayed(previewHealth, 1500);
 
         } catch (Exception e) {
             Log.e(TAG, "Failed to open camera " + requestedId + ": " + e.getMessage(), e);
+            if (e instanceof android.hardware.camera2.CameraAccessException
+                    && ((android.hardware.camera2.CameraAccessException)e).getReason() != android.hardware.camera2.CameraAccessException.CAMERA_DISABLED)
+                requestRecovery("open failed");
         }
     }
 
@@ -1775,6 +1841,7 @@ public class CameraEngine {
     }
 
     private void closeCameraInternal() {
+        if (cameraHandler != null) cameraHandler.removeCallbacks(previewHealth);
         if (stackActive) {
             stackActive = false;
             stackBegun = false;
@@ -1821,6 +1888,7 @@ public class CameraEngine {
 
         @Override
         public void onOpened(CameraDevice device) {
+            if (!engine.cameraWanted || rawImageReader != engine.rawImageReader) { device.close(); return; }
             engine.cameraDevice = device;
             try {
                 OutputConfiguration outCompanion = new OutputConfiguration(companionSurface);
@@ -1845,14 +1913,17 @@ public class CameraEngine {
 
         @Override
         public void onDisconnected(CameraDevice device) {
-            engine.closeCameraInternal();
+            if (rawImageReader != engine.rawImageReader) { device.close(); return; }
+            engine.requestRecovery("device disconnected");
         }
 
         @Override
         public void onError(CameraDevice device, int error) {
+            if (rawImageReader != engine.rawImageReader) { device.close(); return; }
             Log.e(TAG, "Camera device error " + error + " at ISO " + engine.currentIso + " / "
                 + (engine.currentExposureNs / 1000) + " us");
-            engine.closeCameraInternal();
+            if (error == CameraDevice.StateCallback.ERROR_CAMERA_DISABLED) engine.closeCameraInternal();
+            else engine.requestRecovery("device error " + error);
         }
     }
 
@@ -2056,6 +2127,9 @@ public class CameraEngine {
                 return;
             }
             if (image == null) return;
+            if (!engine.cameraWanted || reader != engine.rawImageReader) { image.close(); return; }
+            engine.lastPreviewFrameMs = android.os.SystemClock.uptimeMillis();
+            engine.recoveryPolicy.frameReceived(engine.lastPreviewFrameMs);
 
             long now = System.nanoTime();
             engine.frameCount++;

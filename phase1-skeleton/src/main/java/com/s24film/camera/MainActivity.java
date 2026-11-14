@@ -2048,6 +2048,14 @@ public class MainActivity extends Activity implements
         }
     }
 
+    @Override public void onCameraRecovery(final String message) {
+        runOnUiThread(() -> {
+            if (!activityResumed) return;
+            if (videoRecorder != null && videoRecorder.isRecording()) videoRecorder.stopRecording();
+            showStatus(message, false);
+        });
+    }
+
     @Override
     public void onFrameRendered(final String camId, final int width, final int height,
                                 final int strideBytes, final int cfa,
