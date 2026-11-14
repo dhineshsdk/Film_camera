@@ -11,9 +11,8 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * MOONSHOT IV: Cosmic Ray Muon Detector & Geiger Acoustic Engine
- * Detects relativistic particle ionization spikes piercing the ISOCELL sensor silicon
- * and triggers authentic Geiger-counter audio clicks and micro-haptic ticks.
+ * Artistic Cosmic Spark accompaniment. Randomly timed synthesized clicks and haptics;
+ * this helper does not detect particles or read sensor ionization events.
  */
 public class CosmicMuonDetector {
     private static final String TAG = "S24FilmCosmic";
@@ -51,14 +50,15 @@ public class CosmicMuonDetector {
 
     public synchronized void start(Context context) {
         if (isListening.get()) return;
+        if (backgroundThread != null && backgroundThread.isAlive()) return;
         isListening.set(true);
 
         backgroundThread = new Thread(() -> {
             Vibrator vib = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
-            Log.i(TAG, "Cosmic Ray Muon Detector active (monitoring relativistic particle strikes)");
+            Log.i(TAG, "Cosmic Spark artistic accompaniment active (random timing)");
 
             while (isListening.get()) {
-                // Secondary terrestrial cosmic ray muons hit a phone-sized sensor (~1 per 3 to 8 seconds)
+                // Random timing for the artistic effect; these are not detected particle events.
                 int delay = 2500 + random.nextInt(6000);
                 try {
                     Thread.sleep(delay);
@@ -85,7 +85,10 @@ public class CosmicMuonDetector {
         isListening.set(false);
         if (backgroundThread != null) {
             backgroundThread.interrupt();
-            backgroundThread = null;
+            try { backgroundThread.join(400); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (!backgroundThread.isAlive()) backgroundThread = null;
         }
         if (geigerTrack != null) {
             try {

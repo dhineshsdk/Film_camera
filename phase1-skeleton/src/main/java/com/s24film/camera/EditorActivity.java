@@ -1,12 +1,12 @@
 package com.s24film.camera;
 
 import android.app.Activity;
+import android.media.MediaScannerConnection;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.media.ExifInterface;
-import android.media.MediaScannerConnection;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,12 +26,15 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Executors;
 
-/** Darkroom: non-destructive-looking edit of a saved JPEG; Save writes a new "_ed" file next to it. */
+/** Darkroom: private persistent edit instructions; Save exports a separate JPEG. */
 public class EditorActivity extends Activity implements View.OnClickListener,
         SeekBar.OnSeekBarChangeListener, View.OnTouchListener {
     static final String EXTRA_PATH = "path";
@@ -39,7 +42,7 @@ public class EditorActivity extends Activity implements View.OnClickListener,
     private static final String[] PRESET_NAMES = {"Original", "Warm", "Cool", "Faded", "Punchy", "Noir", "Cine"};
     private static final String[] DEPTH_PRESETS = {
         "Depth: Off", "DA-1 Amber", "DA-2 Cyan", "DA-3 Aero", "DA-4 Delta", "DA-5 WKW", "3D Light", "Particles",
-        "Tintype 1851", "Ambrotype", "Daguerreotype", "Newton Rings", "Knife-Edge", "Soap Bubble", "Cymatic Resonance", "Cosmic Muon"
+        "Tintype 1851", "Ambrotype", "Daguerreotype", "Newton Rings", "Knife-Edge", "Soap Bubble", "Cymatic Resonance", "Cosmic Spark"
     };
     // ev, contrast, sat, warmth, tint, fade, vignette, grain, mono
     private static final float[][] PRESETS = {
@@ -60,14 +63,21 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         true, false, false
     };
 
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final DarkroomProcessor.Params params = new DarkroomProcessor.Params();
+    private DarkroomProcessor.Params params = new DarkroomProcessor.Params();
+    private PhotoEditHistory history;
     private final List<SeekBar> bars = new ArrayList<>();
     private File file;
     private Bitmap preview;          // downsampled, orientation-corrected source
     private ImageView image;
-    private Button btnMono, btnCrop;
+    private Button btnMono, btnCrop, btnSave, btnUndo, btnRedo;
+    private TextView status;
+    private ScheduledFuture<?> pendingRecipe;
+    private String lastRecipe;
+    private String flushedRecipe;
+    private boolean recipeWritable = true, recipeFailureShown, destroyed, ready, saving;
+    private boolean recipeDirty;
     private volatile int generation;
 
     @Override
@@ -76,16 +86,61 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         String path = getIntent().getStringExtra(EXTRA_PATH);
         if (path == null) { finish(); return; }
         file = new File(path);
-        preview = decode(path, PREVIEW_MAX);
-        if (preview == null) { Toast.makeText(this, "Cannot open photo", Toast.LENGTH_SHORT).show(); finish(); return; }
-        buildUi();
-        render();
+        TextView loading = new TextView(this);
+        loading.setText("Opening photo...");
+        loading.setTextColor(Color.WHITE);
+        loading.setBackgroundColor(Color.BLACK);
+        loading.setGravity(Gravity.CENTER);
+        setContentView(loading);
+        worker.execute(() -> {
+            PhotoEditRecipe.Loaded loaded;
+            try {
+                loaded = PhotoEditRecipe.loadOrdered(getFilesDir(), file);
+            } catch (Exception e) {
+                ui.post(() -> { if (!destroyed) finish(); });
+                return;
+            }
+            final PhotoEditRecipe.Loaded restored = loaded;
+            Bitmap decoded = decode(path, PREVIEW_MAX);
+            ui.post(() -> {
+                if (destroyed) {
+                    if (decoded != null) decoded.recycle();
+                    return;
+                }
+                if (decoded == null) {
+                    Toast.makeText(this, "Cannot open photo", Toast.LENGTH_SHORT).show();
+                    finish(); return;
+                }
+                preview = decoded;
+                params = restored.params;
+                history = new PhotoEditHistory(params);
+                recipeWritable = restored.writable;
+                lastRecipe = recipeText(params);
+                buildUi();
+                syncControls();
+                ready = true;
+                if (restored.notice != null) {
+                    Toast.makeText(this, restored.notice, Toast.LENGTH_LONG).show();
+                    if (!recipeWritable) status.setText("Edits cannot be kept here. Save exports a copy.");
+                }
+                render();
+            });
+        });
     }
 
-    @Override
-    protected void onDestroy() {
+    @Override protected void onStop() {
+        if (ready) endEditGesture();
+        if (ready && recipeDirty) flushRecipe();
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        if (ready && recipeDirty) flushRecipe();
+        destroyed = true;
+        generation++;
+        // Recipe writes use shared IO; let queued exports finish after the screen closes.
+        worker.shutdown();
         super.onDestroy();
-        worker.shutdownNow();
     }
 
     // ---- UI ------------------------------------------------------------------------------------
@@ -125,8 +180,15 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         title.setGravity(Gravity.CENTER);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(title);
-        top.addView(chip("Save", 101));
+        btnSave = chip("Save", 101);
+        top.addView(btnSave);
         root.addView(top);
+        status = new TextView(this);
+        status.setText("Edits kept on this device | Save exports a copy");
+        status.setTextColor(0xFFBBBBBB);
+        status.setTextSize(12);
+        status.setGravity(Gravity.CENTER);
+        root.addView(status);
 
         image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -139,6 +201,18 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         for (int i = 0; i < PRESET_NAMES.length; i++) pr.addView(chip(PRESET_NAMES[i], i));
         presets.addView(pr);
         root.addView(presets);
+
+        HorizontalScrollView styles = new HorizontalScrollView(this);
+        styles.setHorizontalScrollBarEnabled(false);
+        LinearLayout styleRow = new LinearLayout(this);
+        styleRow.addView(chip("Copy style", 106));
+        styleRow.addView(chip("Paste style", 107));
+        btnUndo = chip("Undo", 108);
+        btnRedo = chip("Redo", 109);
+        styleRow.addView(btnUndo);
+        styleRow.addView(btnRedo);
+        styles.addView(styleRow);
+        root.addView(styles);
 
         HorizontalScrollView depthScroll = new HorizontalScrollView(this);
         depthScroll.setHorizontalScrollBarEnabled(false);
@@ -214,12 +288,67 @@ public class EditorActivity extends Activity implements View.OnClickListener,
             btnMono.setText(params.mono ? "B&W: on" : "B&W: off");
             render();
         } else if (tag == 105) {
-            applyPreset(PRESETS[0]);
-            params.rot = 0; params.crop = 0;
-            params.depthPreset = 0;
-            btnCrop.setText("Crop: Original");
+            params = new DarkroomProcessor.Params();
+            syncControls();
             render();
+        } else if (tag == 106) {
+            copyStyle();
+        } else if (tag == 107) {
+            pasteStyle();
+        } else if (tag == 108 || tag == 109) {
+            DarkroomProcessor.Params restored = tag == 108 ? history.undo() : history.redo();
+            if (restored != null) {
+                params = restored;
+                syncControls();
+                render();
+            }
         }
+    }
+
+    private void styleFeedback(String message) {
+        if (destroyed) return;
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    }
+
+    private void copyStyle() {
+        DarkroomProcessor.Params snapshot = params.copy();
+        PhotoEditRecipe.IO.execute(() -> {
+            try {
+                PhotoStyle.save(getFilesDir(), snapshot);
+                ui.post(() -> styleFeedback("Style copied on this device"));
+            } catch (Exception e) {
+                String message = e instanceof IOException ? e.getMessage() : "Could not copy style";
+                ui.post(() -> styleFeedback(message == null ? "Could not copy style" : message));
+            }
+        });
+    }
+
+    private void pasteStyle() {
+        PhotoEditRecipe.IO.execute(() -> {
+            try {
+                DarkroomProcessor.Params style = PhotoStyle.load(getFilesDir());
+                ui.post(() -> {
+                    if (destroyed || isFinishing()) return;
+                    try {
+                        boolean resumeGesture = history.inGesture();
+                        history.endGesture(params);
+                        PhotoStyle.apply(style, params);
+                        syncControls();
+                        render();
+                        if (resumeGesture) {
+                            history.beginGesture(params);
+                            refreshHistoryButtons();
+                        }
+                        styleFeedback("Style pasted");
+                    } catch (org.json.JSONException e) {
+                        styleFeedback("Could not paste style");
+                    }
+                });
+            } catch (Exception e) {
+                String message = e instanceof IOException ? e.getMessage() : "Could not paste style";
+                ui.post(() -> styleFeedback(message == null ? "Could not paste style" : message));
+            }
+        });
     }
 
     private void applyPreset(float[] p) {
@@ -233,6 +362,71 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         btnMono.setText(params.mono ? "B&W: on" : "B&W: off");
         readSliders();
         render();
+    }
+
+    private void syncControls() {
+        float[] values = {params.ev, params.contrast, params.sat, params.warmth, params.tint,
+                params.fade, params.vignette, params.grain, params.lightEv / 3f,
+                params.lightZ, (params.rimPower - 0.5f) / 4.5f};
+        for (int i = 0; i < values.length; i++) {
+            SeekBar bar = bars.get(i);
+            bar.setOnSeekBarChangeListener(null);
+            bar.setProgress(Math.round(SIGNED[i] ? 100 + values[i] * 100 : values[i] * 200));
+            bar.setOnSeekBarChangeListener(this);
+        }
+        btnMono.setText(params.mono ? "B&W: on" : "B&W: off");
+        btnCrop.setText("Crop: " + DarkroomProcessor.CROP_NAMES[params.crop]);
+    }
+
+    private String recipeText(DarkroomProcessor.Params p) {
+        try { return PhotoEditRecipe.encode(p).toString(); }
+        catch (org.json.JSONException e) { return null; }
+    }
+
+    private void rememberEdits() {
+        String current = recipeText(params);
+        if (!recipeWritable || current == null || current.equals(lastRecipe)) return;
+        lastRecipe = current;
+        flushedRecipe = null;
+        recipeDirty = true;
+        if (pendingRecipe != null) pendingRecipe.cancel(false);
+        DarkroomProcessor.Params snapshot = params.copy();
+        status.setText("Keeping edits...");
+        pendingRecipe = PhotoEditRecipe.IO.schedule(() -> writeRecipe(snapshot), 450, TimeUnit.MILLISECONDS);
+    }
+
+    private void flushRecipe() {
+        if (!recipeWritable) return;
+        if (pendingRecipe != null) pendingRecipe.cancel(false);
+        // onDestroy can follow onStop after another editor has already opened this photo.
+        // Do not queue the closed editor's same snapshot again after that newer session.
+        if (lastRecipe != null && lastRecipe.equals(flushedRecipe)) return;
+        flushedRecipe = lastRecipe;
+        DarkroomProcessor.Params snapshot = params.copy();
+        PhotoEditRecipe.IO.execute(() -> writeRecipe(snapshot));
+    }
+
+    private void writeRecipe(DarkroomProcessor.Params snapshot) {
+        String savedText = recipeText(snapshot);
+        try {
+            PhotoEditRecipe.save(getFilesDir(), file, snapshot);
+            ui.post(() -> {
+                if (!destroyed && savedText != null && savedText.equals(lastRecipe)) {
+                    recipeDirty = false;
+                    status.setText("Edits saved | Save exports a copy");
+                }
+            });
+        } catch (Exception e) {
+            ui.post(() -> {
+                if (destroyed) return;
+                if (savedText != null && savedText.equals(flushedRecipe)) flushedRecipe = null;
+                status.setText("Edits could not be kept. Save exports a copy.");
+                if (!recipeFailureShown) {
+                    recipeFailureShown = true;
+                    Toast.makeText(this, "Could not keep edits on this device", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
     }
 
     private void readSliders() {
@@ -249,19 +443,40 @@ public class EditorActivity extends Activity implements View.OnClickListener,
     }
 
     @Override public void onProgressChanged(SeekBar s, int p, boolean user) { if (user) { readSliders(); render(); } }
-    @Override public void onStartTrackingTouch(SeekBar s) { }
-    @Override public void onStopTrackingTouch(SeekBar s) { }
+    @Override public void onStartTrackingTouch(SeekBar s) {
+        history.beginGesture(params);
+        refreshHistoryButtons();
+    }
+    @Override public void onStopTrackingTouch(SeekBar s) { endEditGesture(); }
+
+    private void endEditGesture() {
+        history.endGesture(params);
+        refreshHistoryButtons();
+    }
+
+    private void refreshHistoryButtons() {
+        if (btnUndo != null) btnUndo.setEnabled(history.canUndo());
+        if (btnRedo != null) btnRedo.setEnabled(history.canRedo());
+    }
 
     /** Touch to move the virtual 3D Light, or hold to compare with unedited frame when depth is off. */
     @Override
     public boolean onTouch(View v, MotionEvent e) {
         if (params.depthPreset > 0) {
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                history.beginGesture(params);
+                refreshHistoryButtons();
+            }
             if (e.getAction() == MotionEvent.ACTION_DOWN || e.getAction() == MotionEvent.ACTION_MOVE) {
                 float x = e.getX() / Math.max(1f, v.getWidth());
                 float y = e.getY() / Math.max(1f, v.getHeight());
                 params.lightX = Math.max(0.02f, Math.min(0.98f, x));
                 params.lightY = Math.max(0.02f, Math.min(0.98f, y));
                 render();
+                return true;
+            }
+            if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                endEditGesture();
                 return true;
             }
         } else {
@@ -279,6 +494,10 @@ public class EditorActivity extends Activity implements View.OnClickListener,
 
     // ---- Rendering -----------------------------------------------------------------------------
     private void render() {
+        if (destroyed) return;
+        history.record(params);
+        refreshHistoryButtons();
+        rememberEdits();
         int gen = ++generation;
         worker.execute(new RenderJob(this, params.copy(), gen));
     }
@@ -296,12 +515,18 @@ public class EditorActivity extends Activity implements View.OnClickListener,
     static class Show implements Runnable {
         private final EditorActivity a; private final Bitmap bmp; private final int gen;
         Show(EditorActivity a, Bitmap bmp, int gen) { this.a = a; this.bmp = bmp; this.gen = gen; }
-        @Override public void run() { if (gen == a.generation) a.image.setImageBitmap(bmp); }
+        @Override public void run() {
+            if (!a.destroyed && gen == a.generation) a.image.setImageBitmap(bmp);
+            else if (bmp != null) bmp.recycle();
+        }
     }
 
     // ---- Save ----------------------------------------------------------------------------------
     private void save() {
-        Toast.makeText(this, "Saving...", Toast.LENGTH_SHORT).show();
+        if (saving) return;
+        saving = true;
+        btnSave.setEnabled(false);
+        status.setText("Exporting copy...");
         worker.execute(new SaveJob(this, params.copy()));
     }
 
@@ -310,59 +535,106 @@ public class EditorActivity extends Activity implements View.OnClickListener,
         SaveJob(EditorActivity a, DarkroomProcessor.Params p) { this.a = a; this.p = p; }
         @Override public void run() {
             String msg;
+            File temporary = null;
+            Bitmap full = null, out = null;
             try {
-                Bitmap full = decode(a.file.getAbsolutePath(), 4096);
-                Bitmap out = DarkroomProcessor.process(full, p);
+                full = decode(a.file.getAbsolutePath(), 4096);
+                if (full == null) throw new IOException("Cannot open photo");
+                out = DarkroomProcessor.process(full, p);
                 String name = a.file.getName();
                 int dot = name.lastIndexOf('.');
                 String base = dot > 0 ? name.substring(0, dot) : name;
-                if (base.endsWith("_ed")) base = base.substring(0, base.length() - 3);
-                File dest = new File(a.file.getParentFile(), base + "_ed.jpg");
-                int n = 2;
-                while (dest.exists()) dest = new File(a.file.getParentFile(), base + "_ed" + (n++) + ".jpg");
-                FileOutputStream fos = new FileOutputStream(dest);
-                out.compress(Bitmap.CompressFormat.JPEG, 95, fos);
-                fos.close();
-                MediaScannerConnection.scanFile(a, new String[]{dest.getAbsolutePath()}, null, null);
-                msg = "Saved " + dest.getName();
-            } catch (Throwable t) {
-                msg = "Save failed: " + t.getMessage();
+                File dest = new File(a.file.getParentFile(), base + "_ed_"
+                        + java.util.UUID.randomUUID().toString().substring(0, 12) + ".jpg");
+                temporary = File.createTempFile(".edit-", ".tmp", a.file.getParentFile());
+                try (FileOutputStream fos = new FileOutputStream(temporary)) {
+                    if (!out.compress(Bitmap.CompressFormat.JPEG, 95, fos))
+                        throw new IOException("JPEG export failed");
+                    fos.flush(); fos.getFD().sync();
+                }
+                if (temporary.length() <= 0 || dest.exists() || !temporary.renameTo(dest))
+                    throw new IOException("Cannot publish edited copy");
+                temporary = null;
+                try {
+                    MediaScannerConnection.scanFile(a, new String[]{dest.getAbsolutePath()}, null, null);
+                } catch (RuntimeException ignored) { /* The copy is already published. */ }
+                // The published copy has its own identity; the pixels already contain these edits.
+                msg = "Saved copy: " + dest.getName();
+            } catch (Exception | OutOfMemoryError e) {
+                msg = "Could not export copy";
+            } finally {
+                if (temporary != null) temporary.delete();
+                if (out != null && out != full) out.recycle();
+                if (full != null) full.recycle();
             }
-            a.ui.post(new Toaster(a, msg));
+            final String message = msg;
+            a.ui.post(() -> {
+                if (a.destroyed) return;
+                a.saving = false;
+                a.btnSave.setEnabled(true);
+                a.status.setText(message);
+                Toast.makeText(a, message, Toast.LENGTH_LONG).show();
+            });
         }
-    }
-
-    static class Toaster implements Runnable {
-        private final EditorActivity a; private final String m;
-        Toaster(EditorActivity a, String m) { this.a = a; this.m = m; }
-        @Override public void run() { Toast.makeText(a, m, Toast.LENGTH_LONG).show(); }
     }
 
     /** Decode with EXIF orientation applied, longest side at most maxSide. */
     static Bitmap decode(String path, int maxSide) {
+        Bitmap b = null;
         try {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(path, o);
-            int s = 1;
-            while (Math.max(o.outWidth, o.outHeight) / (s * 2) >= maxSide) s *= 2;
+            int s = PhotoDecodeSize.sample(o.outWidth, o.outHeight, maxSide);
             o = new BitmapFactory.Options();
             o.inSampleSize = s;
-            Bitmap b = BitmapFactory.decodeFile(path, o);
+            b = BitmapFactory.decodeFile(path, o);
             if (b == null) return null;
-            int deg = 0;
+            int[] size = PhotoDecodeSize.fit(b.getWidth(), b.getHeight(), maxSide);
+            if (size[0] != b.getWidth() || size[1] != b.getHeight()) {
+                Bitmap scaled = Bitmap.createScaledBitmap(b, size[0], size[1], true);
+                if (scaled != b) b.recycle();
+                b = scaled;
+            }
             int ori = new ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1);
-            if (ori == ExifInterface.ORIENTATION_ROTATE_90) deg = 90;
-            else if (ori == ExifInterface.ORIENTATION_ROTATE_180) deg = 180;
-            else if (ori == ExifInterface.ORIENTATION_ROTATE_270) deg = 270;
-            if (deg != 0) {
-                android.graphics.Matrix m = new android.graphics.Matrix();
-                m.postRotate(deg);
-                b = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            switch (ori) {
+                case ExifInterface.ORIENTATION_FLIP_HORIZONTAL: m.setScale(-1, 1); break;
+                case ExifInterface.ORIENTATION_ROTATE_180: m.setRotate(180); break;
+                case ExifInterface.ORIENTATION_FLIP_VERTICAL: m.setScale(1, -1); break;
+                case ExifInterface.ORIENTATION_TRANSPOSE: m.setRotate(90); m.postScale(-1, 1); break;
+                case ExifInterface.ORIENTATION_ROTATE_90: m.setRotate(90); break;
+                case ExifInterface.ORIENTATION_TRANSVERSE: m.setRotate(-90); m.postScale(-1, 1); break;
+                case ExifInterface.ORIENTATION_ROTATE_270: m.setRotate(270); break;
+                default: break;
+            }
+            if (!m.isIdentity()) {
+                Bitmap oriented = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+                if (oriented != b) b.recycle();
+                b = oriented;
             }
             return b;
         } catch (Throwable t) {
+            if (b != null && !b.isRecycled()) b.recycle();
             return null;
         }
+    }
+}
+
+/** Pure bounds policy shared by preview and export decoding; no bitmap allocation. */
+final class PhotoDecodeSize {
+    static int sample(int width, int height, int maxSide) {
+        if (width <= 0 || height <= 0 || maxSide <= 0) throw new IllegalArgumentException("Invalid image bounds");
+        int longest = Math.max(width, height), sample = 1;
+        while (((long) longest + sample - 1) / sample > maxSide && sample < (1 << 30)) sample *= 2;
+        return sample;
+    }
+
+    static int[] fit(int width, int height, int maxSide) {
+        if (width <= 0 || height <= 0 || maxSide <= 0) throw new IllegalArgumentException("Invalid image bounds");
+        int longest = Math.max(width, height);
+        if (longest <= maxSide) return new int[]{width, height};
+        return new int[]{Math.max(1, (int) ((long) width * maxSide / longest)),
+                Math.max(1, (int) ((long) height * maxSide / longest))};
     }
 }

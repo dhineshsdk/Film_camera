@@ -1845,7 +1845,10 @@ bool VulkanRawPipeline::createTargets(FrameTargets& t, VkExtent2D extent, bool m
     const VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if (!createImage(t.linearAces, VK_FORMAT_R16G16B16A16_SFLOAT, extent.width, extent.height,
                      kPyramidLevels + 1, rw)) return false;
-    if (!createImage(t.bokeh, VK_FORMAT_R16G16B16A16_SFLOAT, t.bokehExtent.width, t.bokehExtent.height, 1, rw)) return false;
+    // Master neighbor-reading effects reuse this full-size image as an immutable
+    // linear ACES snapshot before BOKEH overwrites it.
+    if (!createImage(t.bokeh, VK_FORMAT_R16G16B16A16_SFLOAT, t.bokehExtent.width, t.bokehExtent.height, 1,
+                     rw | (master ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0))) return false;
 
     VkExtent2D rgba8Extent = master ? extent : VkExtent2D{1, 1};
     VkExtent2D rgba16Extent = master ? VkExtent2D{1, 1} : extent;
@@ -3233,10 +3236,36 @@ bool VulkanRawPipeline::masterFinish(const float* disparity, const float* matte,
             if (activePipe != VK_NULL_HANDLE) {
                 auto tVol = std::chrono::high_resolution_clock::now();
                 beginCmd();
+                computeBarrier(mReadbackCommandBuffer); // depth upsample -> effect depth sampling
+                if (activePipe == mParticlePipeline || activePipe == mWaveOpticsPipeline) {
+                    // Binding 15 is full-resolution linear ACES for master targets.
+                    // Snapshot before any effect writes: cross-workgroup neighbor
+                    // reads cannot be synchronized inside an in-place shader.
+                    VkMemoryBarrier toCopy = {};
+                    toCopy.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                    toCopy.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+                    toCopy.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                    vkCmdPipelineBarrier(mReadbackCommandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &toCopy, 0, nullptr, 0, nullptr);
+                    VkImageCopy snapshot = {};
+                    snapshot.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                    snapshot.srcSubresource.layerCount = 1;
+                    snapshot.dstSubresource = snapshot.srcSubresource;
+                    snapshot.extent = {ext.width, ext.height, 1};
+                    vkCmdCopyImage(mReadbackCommandBuffer, t.linearAces.image, VK_IMAGE_LAYOUT_GENERAL,
+                                   t.bokeh.image, VK_IMAGE_LAYOUT_GENERAL, 1, &snapshot);
+                    VkMemoryBarrier fromCopy = {};
+                    fromCopy.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                    fromCopy.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                    fromCopy.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+                    vkCmdPipelineBarrier(mReadbackCommandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &fromCopy, 0, nullptr, 0, nullptr);
+                }
                 vkCmdBindPipeline(mReadbackCommandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, activePipe);
                 vkCmdPushConstants(mReadbackCommandBuffer, mVolumetricPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                    sizeof(VolumetricPushConstants), &mVolumetricPc);
-                vkCmdDispatch(mReadbackCommandBuffer, groups(ext.width), groups(ext.height), 1);
+                // All six selected wave32 effect modules declare local_size = 8x4.
+                vkCmdDispatch(mReadbackCommandBuffer, (ext.width + 7u) / 8u, (ext.height + 3u) / 4u, 1);
                 computeBarrier(mReadbackCommandBuffer);
 
                 // Moonshot: Regenerate pyramid levels so that optical halation bloom blossoms naturally from the virtual light
@@ -3255,6 +3284,7 @@ bool VulkanRawPipeline::masterFinish(const float* disparity, const float* matte,
                          (mVolumetricPc.modeParams[0] >= 5.5f ? "Particle Cloud" : "Relight"), ms(tVol));
                 } else {
                     LOGE("Volumetric dispatch failed");
+                    return false;
                 }
             }
         }

@@ -21,6 +21,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -156,7 +157,10 @@ public class MainActivity extends Activity implements
     private TextView tvVolLightEvLabel, tvVolLightZLabel, tvVolRimLabel, tvVolMixLabel;
     private SeekBar seekVolLightEv, seekVolLightZ, seekVolRim, seekVolMix;
 
-    private int volumetricMode = 0; // 0=Off, 1=DA1 Amber, 2=DA2 Cyan, 3=DA3 Aero, 4=DA4 Delta, 5=DA5 WKW, 6=3D Relight
+    private boolean activityResumed = false;
+    // Includes encoder startup and draining, when isRecording() can still be false.
+    private boolean videoTakeActive = false;
+    private int volumetricMode = 0; // Index into VOL_MODE_LABELS; native presets are mapped below.
     private float volLightX = 0.5f, volLightY = 0.45f, volLightZ = 0.35f;
     private float volLightEv = 1.5f;
     private float volRimPower = 1.2f;
@@ -208,7 +212,10 @@ public class MainActivity extends Activity implements
     static final long[] SPEED_NS = {0L, 1000000L, 2000000L, 4000000L, 8000000L, 16666667L, 33333333L,
         66666667L, 125000000L, 250000000L, 500000000L, 1000000000L, -1L};
     private final Button[] pushButtons = new Button[6];   // -2 .. +3 stops
-    private Button btnFilmIso, btnAutoGain, btnPushFix;
+    private Button btnFilmIso, btnAutoGain, btnPushFix, btnMotion, btnVolumeShutter;
+    // On by default, following camera volume-key conventions; Video retains normal volume keys.
+    private boolean volumeShutter = true;
+    private final VolumeShutterPolicy volumeShutterKeys = new VolumeShutterPolicy();
     private View warnBar;
     private TextView tvWarning;
     private float lastUnderEv = 0f;
@@ -256,6 +263,7 @@ public class MainActivity extends Activity implements
         @Override public void onNewRoll() {
             a.rollFrameCounter = 1;
             a.refreshReadout();
+            a.refreshMotionControl();
             Toast.makeText(a, "New roll: 36 exposures", Toast.LENGTH_SHORT).show();
         }
         @Override public float currentEv() { return a.userEvStops; }
@@ -416,6 +424,10 @@ public class MainActivity extends Activity implements
         if (seekVolMix != null) seekVolMix.setOnSeekBarChangeListener(this);
         btnFilmIso = findViewById(R.id.btn_film_iso);
         btnAutoGain = findViewById(R.id.btn_auto_gain);
+        btnMotion = findViewById(R.id.btn_motion);
+        btnMotion.setOnClickListener(this);
+        btnVolumeShutter = findViewById(R.id.btn_volume_shutter);
+        btnVolumeShutter.setOnClickListener(this);
         btnPushFix = findViewById(R.id.btn_push_fix);
         warnBar = findViewById(R.id.warn_bar);
         tvWarning = findViewById(R.id.tv_warning);
@@ -493,6 +505,8 @@ public class MainActivity extends Activity implements
         sheetTabs[TAB_DEBUG].setVisibility(debugMenu ? View.VISIBLE : View.GONE);
         DepthBokeh.setPortrait(prefs.getBoolean("portrait", false));
         timerSec = prefs.getInt("timer", 0);
+        cameraEngine.setMotionFreeze(prefs.getBoolean("motion_freeze", false));
+        volumeShutter = prefs.getBoolean("volume_shutter", true);
         printPaper = Math.max(0, Math.min(PRINT_PAPERS.length - 1, prefs.getInt("print_paper", 0)));
         scanner = Math.max(0, Math.min(SCANNERS.length - 1, prefs.getInt("scanner", 0)));
         bwPaper = Math.max(0, Math.min(BW_PAPERS.length - 1, prefs.getInt("bw_paper", 0)));
@@ -599,7 +613,10 @@ public class MainActivity extends Activity implements
             btnFilmIso.setText(cameraEngine.isFilmIsoMode() ? "Film ISO: On" : "Film ISO: Off");
             btnAutoGain.setSelected(cameraEngine.isAutoGain());
             btnAutoGain.setText(cameraEngine.isAutoGain() ? "Auto Gain: On" : "Auto Gain: Off");
+            refreshMotionControl();
         }
+        btnVolumeShutter.setText(volumeShutter ? "Volume shutter: On" : "Volume shutter: Off");
+        btnVolumeShutter.setSelected(volumeShutter);
         boolean saveRaw = DngSaver.isSaveDng();
         btnSaveRaw.setSelected(saveRaw);
         btnSaveRaw.setText(saveRaw ? "Save RAW: On" : "Save RAW: Off");
@@ -672,7 +689,7 @@ public class MainActivity extends Activity implements
     }
 
     private void applyVolumetricMode(int mode, boolean userInitiated) {
-        volumetricMode = Math.max(0, Math.min(6, mode));
+        volumetricMode = Math.max(0, Math.min(VOL_MODE_LABELS.length - 1, mode));
         boolean enabled = (volumetricMode > 0);
         int preset = 0;
         float mix = 1.0f;
@@ -688,6 +705,7 @@ public class MainActivity extends Activity implements
         if (vfHud != null) {
             vfHud.setVolumetricState(enabled, volLightX, volLightY, volLightZ, volLightEv, VOL_MODE_LABELS[volumetricMode]);
         }
+        syncEffectHelpers();
         syncVolumetricNative();
         refreshVolumetricUi();
 
@@ -700,12 +718,31 @@ public class MainActivity extends Activity implements
             .apply();
 
         if (userInitiated) {
+            if (volumetricMode == 14 && activityResumed) requestAudioPermissionOnce();
             showStatus(VOL_MODE_LABELS[volumetricMode], false);
         }
     }
 
     private void cycleVolumetricMode() {
         applyVolumetricMode((volumetricMode + 1) % VOL_MODE_LABELS.length, true);
+    }
+
+    // Only the selected foreground effect owns helper resources. Video owns the microphone
+    // until its completion callback, including startup and asynchronous encoder draining.
+    private void syncEffectHelpers() {
+        boolean effectsActive = activityResumed && !videoTakeActive;
+        boolean microphoneGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED;
+        if (effectsActive && volumetricMode == 14 && microphoneGranted) {
+            AudioCymatics.getInstance().start();
+        } else {
+            AudioCymatics.getInstance().stop();
+        }
+        if (effectsActive && volumetricMode == 15) {
+            CosmicMuonDetector.getInstance().start(getApplicationContext());
+        } else {
+            CosmicMuonDetector.getInstance().stop();
+        }
     }
 
     private void syncVolumetricNative() {
@@ -743,7 +780,7 @@ public class MainActivity extends Activity implements
             preset = 14; // Cymatic Acoustic Emulsion
             mix = 1.0f;
         } else if (volumetricMode == 15) {
-            preset = 15; // Cosmic Ray Muon Cloud Chamber
+            preset = 15; // Artistic cosmic spark effect
             mix = 1.0f;
         } else {
             preset = 0;
@@ -1209,6 +1246,8 @@ public class MainActivity extends Activity implements
         modePro.setSelected(m == MODE_PRO);
         btnShutter.setVisibility(video ? View.GONE : View.VISIBLE);
         btnRecordVideo.setVisibility(video ? View.VISIBLE : View.GONE);
+        if (cameraEngine != null) cameraEngine.setPhotoCaptureMode(m == MODE_PHOTO);
+        refreshMotionControl();
         if (m != MODE_VIDEO) getSharedPreferences("ui", 0).edit().putInt("mode", m).apply();
         lastReadout = "";
         refreshQuickBar();
@@ -1359,10 +1398,25 @@ public class MainActivity extends Activity implements
         "Long exposure 2 s", "Long exposure 4 s", "Long exposure 8 s", "Light trails 8 s"};
     private int stackChoice = 0;
 
+    private void refreshMotionControl() {
+        if (btnMotion == null || cameraEngine == null) return;
+        boolean freeze = cameraEngine.isMotionFreeze();
+        String text = "Motion: " + (freeze ? "Freeze" : "Natural");
+        if (captureMode != MODE_PHOTO) text += " (Photo only)";
+        else if (freeze && cameraEngine.getManualShutterNs() > 0) text += " (manual shutter)";
+        else if (freeze && cameraEngine.getStackMode() != CameraEngine.STACK_OFF) text += " (stack overrides)";
+        else if (freeze && cameraEngine.isMotionFreezeHardwareLimited()) text += " (sensor limit)";
+        btnMotion.setText(text);
+        btnMotion.setSelected(freeze);
+        btnMotion.setEnabled(captureMode == MODE_PHOTO);
+        btnMotion.setContentDescription(text + ". Shorter automatic shutter trades noise for less blur; fast motion can still blur.");
+    }
+
     private void applyStackChoice() {
         cameraEngine.setStackMode(STACK_MODES[stackChoice]);
         if (STACK_LONG_MS[stackChoice] > 0) cameraEngine.setLongExposureMs(STACK_LONG_MS[stackChoice]);
         if (btnStack != null) refreshQuickBar();
+        refreshMotionControl();
     }
 
     static class StackStatusBridge implements CameraEngine.StackStatus {
@@ -1628,14 +1682,20 @@ public class MainActivity extends Activity implements
                 showStatus("Saving video…", true);
                 videoRecorder.stopRecording();
             } else {
+                if (videoTakeActive) return;
                 VideoSettings vs = videoPanel.settings.copy();
                 recFormatLabel = vs.fps + " fps \u00b7 " + VideoSettings.angleLabel(vs.angle);
                 // Same grip value the still path hands to DngSaver.setJpegRotation (grip + ROT), so a
                 // photo and a take in one pose display alike; the muxer hint is clockwise degrees.
                 // TODO: verify on device that frames render upright for orientation 0 (portrait) and
                 // that the 90/270 hints are not swapped for the video path.
-                videoRecorder.startRecording(STOCK_FILE_TAGS[activeStockIndex], vs,
-                    cameraEngine.currentActiveOrient(), this);
+                videoTakeActive = true;
+                syncEffectHelpers();
+                if (!videoRecorder.startRecording(STOCK_FILE_TAGS[activeStockIndex], vs,
+                        cameraEngine.currentActiveOrient(), this)) {
+                    videoTakeActive = false;
+                    syncEffectHelpers();
+                }
                 videoPanel.refresh();
                 syncLookToNative();
             }
@@ -1689,7 +1749,8 @@ public class MainActivity extends Activity implements
         } else if (id == R.id.btn_stack) {
             stackChoice = (stackChoice + 1) % STACK_CHOICES.length;
             applyStackChoice();
-            showStatus(STACK_HINTS[stackChoice], false);
+            showStatus(STACK_HINTS[stackChoice]
+                + (cameraEngine.isMotionFreeze() && stackChoice != 0 ? " | Freeze paused for selected stack" : ""), false);
         } else if (id == R.id.btn_wb) {
             boolean nextWb = !cameraEngine.isAutoSceneWb();
             cameraEngine.setAutoSceneWb(nextWb);
@@ -1712,6 +1773,27 @@ public class MainActivity extends Activity implements
         } else if (id == R.id.btn_film_iso) {
             cameraEngine.setFilmIsoMode(!cameraEngine.isFilmIsoMode());
             refreshSelection();
+        } else if (id == R.id.btn_volume_shutter) {
+            volumeShutter = !volumeShutter;
+            getSharedPreferences("ui", 0).edit().putBoolean("volume_shutter", volumeShutter).apply();
+            refreshSelection();
+            showStatus(volumeShutter ? "Volume keys: shutter in Photo and PRO; normal volume in Video."
+                : "Volume keys: normal system volume.", false);
+        } else if (id == R.id.btn_motion) {
+            cameraEngine.setMotionFreeze(!cameraEngine.isMotionFreeze());
+            getSharedPreferences("ui", 0).edit().putBoolean("motion_freeze", cameraEngine.isMotionFreeze()).apply();
+            refreshMotionControl();
+            String hint = cameraEngine.isMotionFreeze()
+                ? "Freeze favors 1/125 s or faster: less blur, more noise or darker shadows. Fast motion can still blur."
+                : "Natural balances shutter speed and noise.";
+            if (cameraEngine.isMotionFreeze() && cameraEngine.getStackMode() != CameraEngine.STACK_OFF)
+                hint = "Freeze paused: your selected stack takes priority. Choose Single to use Freeze.";
+            else if (cameraEngine.isMotionFreeze() && cameraEngine.getManualShutterNs() > 0)
+                hint = "Freeze paused: manual shutter takes priority.";
+            else if (cameraEngine.isMotionFreeze() && cameraEngine.isMotionFreezeHardwareLimited())
+                hint = "Freeze uses this sensor's fastest supported limit; 1/125 s is unavailable.";
+            showStatus(hint, false);
+            Toast.makeText(this, hint, Toast.LENGTH_LONG).show();
         } else if (id == R.id.btn_auto_gain) {
             cameraEngine.setAutoGain(!cameraEngine.isAutoGain());
             refreshSelection();
@@ -1764,10 +1846,34 @@ public class MainActivity extends Activity implements
         }
     }
 
-    void triggerUiCapture() {
+    void triggerUiCapture() { triggerUiCapture(false); }
+
+    private void triggerUiCapture(boolean respectTimer) {
         if (btnShutter != null && btnShutter.isEnabled()) {
-            capturePhoto();   // adb capture skips the self-timer
+            if (respectTimer) btnShutter.performClick(); // Same timer/cancel/busy path as a screen press.
+            else capturePhoto();   // Existing ADB capture skips the self-timer.
         }
+    }
+
+    private boolean volumeShutterEligible() {
+        boolean cameraReady = cameraEngine != null && cameraEngine.isOpen() && currentHolder != null
+            && currentHolder.getSurface() != null && currentHolder.getSurface().isValid();
+        boolean photo = !videoMode && !videoTakeActive && (captureMode == MODE_PHOTO || captureMode == MODE_PRO);
+        boolean settingsOpen = settingsSheet != null && settingsSheet.getVisibility() == View.VISIBLE;
+        return VolumeShutterPolicy.eligible(volumeShutter, activityResumed, cameraReady, photo, settingsOpen);
+    }
+
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        int action = volumeShutterKeys.down(keyCode, event.getRepeatCount(), event.hasNoModifiers(), volumeShutterEligible());
+        if (action == VolumeShutterPolicy.SHUTTER) {
+            triggerUiCapture(true);
+            return true;
+        }
+        return action == VolumeShutterPolicy.CONSUME || super.onKeyDown(keyCode, event);
+    }
+
+    @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
+        return volumeShutterKeys.up(keyCode) || super.onKeyUp(keyCode, event);
     }
 
     private void switchCamera(String camId, String label) {
@@ -1783,7 +1889,7 @@ public class MainActivity extends Activity implements
         if (proPanel != null) proPanel.onLensChanged();
     }
 
-    // Microphone is asked for the first time video mode is entered; a take is silent if denied.
+    // Ask once on entering video or selecting Cymatic Grain; audio stays off if denied.
     private void requestAudioPermissionOnce() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return;
         android.content.SharedPreferences p = getSharedPreferences("ui", 0);
@@ -1805,7 +1911,8 @@ public class MainActivity extends Activity implements
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         if (requestCode == AUDIO_PERMISSION_REQ_CODE) {
             boolean ok = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            if (!ok) Toast.makeText(this, "Microphone denied: video will be silent", Toast.LENGTH_LONG).show();
+            if (!ok) Toast.makeText(this, "Microphone denied: video audio and Cymatic Grain audio are off", Toast.LENGTH_LONG).show();
+            syncEffectHelpers();
             return;
         }
         if (requestCode == PERMISSION_REQ_CODE) {
@@ -1831,8 +1938,8 @@ public class MainActivity extends Activity implements
         DebugControl.ui = this;
         if (proPanel != null) proPanel.onResume();
         imuTelemetry.start();
-        AudioCymatics.getInstance().start();
-        CosmicMuonDetector.getInstance().start(this);
+        activityResumed = true;
+        syncEffectHelpers();
         hideSystemUI();
 
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -1851,6 +1958,9 @@ public class MainActivity extends Activity implements
     @Override
     protected void onPause() {
         super.onPause();
+        activityResumed = false;
+        volumeShutterKeys.reset();
+        syncEffectHelpers();
         if (DebugControl.ui == this) DebugControl.ui = null;
         cancelTimer();
         if (videoRecorder != null && videoRecorder.isRecording()) {
@@ -1859,8 +1969,6 @@ public class MainActivity extends Activity implements
         if (proPanel != null) proPanel.onPause();
         cameraEngine.closeCameraSync(500);
         imuTelemetry.stop();
-        AudioCymatics.getInstance().stop();
-        CosmicMuonDetector.getInstance().stop();
     }
 
     @Override
@@ -1936,6 +2044,7 @@ public class MainActivity extends Activity implements
             a.applyUiRotation();
             a.updateExposureUi();
             a.refreshReadout();
+            a.refreshMotionControl();
         }
     }
 
@@ -2009,6 +2118,7 @@ public class MainActivity extends Activity implements
     // CinemaVideoRecorder.Callback
     @Override
     public void onRecordingStarted(String mp4Path, String rangeLabel, String note) {
+        syncEffectHelpers();
         btnRecordVideo.setEnabled(true);
         btnRecordVideo.setSelected(true);
         recFormatLabel = recFormatLabel + " \u00b7 " + rangeLabel;
@@ -2028,6 +2138,8 @@ public class MainActivity extends Activity implements
 
     @Override
     public void onRecordingSaved(String mp4Path, String gcsvPath, long mp4Bytes, int gyroSamples, String summary) {
+        videoTakeActive = false;
+        syncEffectHelpers();
         btnRecordVideo.setEnabled(true);
         btnRecordVideo.setSelected(false);
         videoPanel.refresh();
@@ -2037,6 +2149,8 @@ public class MainActivity extends Activity implements
 
     @Override
     public void onRecordingError(String error) {
+        videoTakeActive = false;
+        syncEffectHelpers();
         btnRecordVideo.setEnabled(true);
         btnRecordVideo.setSelected(false);
         videoPanel.refresh();

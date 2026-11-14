@@ -16,6 +16,7 @@ import android.util.Log;
  *   ... --es cmd depth --ez on true|false     (depth bokeh kill switch; logs S24FilmDepth)
  *   ... --es cmd portrait --ez on true|false  (portrait mode: depth bokeh only when on)
  *   ... --es cmd rawburst --ei n 8 --es tag day_1x   (save next n RAW frames as DNGs in DCIM/S24Film/a0/<tag>)
+ *   ... --es cmd capabilities               (read-only advertised Camera2 report; no validation)
  * Only acts while the app is running; the shell (adb) is the only sender that can reach it
  * besides the app itself because the action is unique to this package.
  */
@@ -75,6 +76,9 @@ final class DebugControl extends BroadcastReceiver {
         if (cmd == null) return;
         Log.i(TAG, "cmd " + cmd);
         switch (cmd) {
+            case "capabilities":
+                CameraCapabilityReport.exportAsync(context);
+                break;
             case "capture":
                 if (ui != null) {
                     ui.runOnUiThread(new CaptureTask(ui));

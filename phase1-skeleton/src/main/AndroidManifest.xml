@@ -32,5 +32,14 @@
             android:name="com.s24film.camera.EditorActivity"
             android:exported="false"
             android:screenOrientation="portrait" />
+        <activity
+            android:name="com.s24film.camera.VideoEditorActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+        <provider
+            android:name="com.s24film.camera.MediaShareProvider"
+            android:authorities="com.s24film.camera.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -748,30 +748,12 @@ public class CameraEngine {
             currentIso = (manualIso > 0) ? clampIso(manualIso) : nearestCleanIso(isoSeconds / (tv * 1e-9));
             return;
         }
-        if (manualIso > 0) {
-            currentIso = clampIso(manualIso);
-            currentExposureNs = Math.max(minShutterNs, Math.min(maxShutterNs, (long) (isoSeconds / currentIso * 1e9)));
-            return;
-        }
-        int iso = isoLadder[isoLadder.length - 1];
-        long t = (long) (isoSeconds / iso * 1e9);
-        for (int candidate : isoLadder) {
-            long tc = (long) (isoSeconds / candidate * 1e9);
-            if (tc <= TARGET_SHUTTER_NS) {
-                iso = candidate;
-                t = tc;
-                break;
-            }
-        }
-        if (iso == isoLadder[0] && t < MIN_SUB_SWEET_SHUTTER_NS) {
-            for (int candidate : subSweetLadder) {
-                iso = candidate;
-                t = (long) (isoSeconds / candidate * 1e9);
-                if (t >= MIN_SUB_SWEET_SHUTTER_NS) break;
-            }
-        }
-        currentIso = iso;
-        currentExposureNs = Math.max(minShutterNs, Math.min(maxShutterNs, t));
+        CaptureIntentPolicy.Exposure exposure = CaptureIntentPolicy.chooseConventional(
+            isoSeconds, manualIso, deviceMinIso, deviceMaxIso, minShutterNs, maxShutterNs,
+            TARGET_SHUTTER_NS, isoLadder, subSweetLadder, MIN_SUB_SWEET_SHUTTER_NS,
+            isMotionFreezeActive());
+        currentIso = exposure.iso;
+        currentExposureNs = exposure.shutterNs;
     }
 
     private void enableFaceDetect(CaptureRequest.Builder builder) {
@@ -819,6 +801,53 @@ public class CameraEngine {
     public void setFilmMaxAutoShutterNs(long ns) { filmMaxAutoShutterNs = Math.max(MAX_SHUTTER_NS, ns); }
     public void setSlowFpsAlways(boolean on) { slowFpsAlways = on; }
 
+    private volatile boolean motionFreeze = false;
+    private volatile boolean photoCaptureMode = true;
+
+    public void setMotionFreeze(boolean enabled) {
+        if (motionFreeze == enabled) return;
+        motionFreeze = enabled;
+        requestCaptureIntentReapply();
+    }
+    public boolean isMotionFreeze() { return motionFreeze; }
+    public void setPhotoCaptureMode(boolean photo) {
+        if (photoCaptureMode == photo) return;
+        photoCaptureMode = photo;
+        requestCaptureIntentReapply();
+    }
+    private boolean isMotionFreezeActive() {
+        return CaptureIntentPolicy.freezeActive(motionFreeze, photoCaptureMode, videoMode, manualShutterNs, stackMode);
+    }
+    public boolean isMotionFreezeHardwareLimited() { return minShutterNs > CaptureIntentPolicy.FREEZE_SHUTTER_NS; }
+
+    private void requestCaptureIntentReapply() {
+        if (cameraHandler != null) cameraHandler.post(new CaptureIntentTask(this));
+    }
+    static final class CaptureIntentTask implements Runnable {
+        private final CameraEngine engine;
+        CaptureIntentTask(CameraEngine engine) { this.engine = engine; }
+        @Override public void run() {
+            if (!engine.manualAeActive || engine.stackActive || engine.videoMode) return;
+            int boxIso = engine.filmIsoMode ? engine.activeBoxIso() : 0;
+            if (boxIso > 0) {
+                // A film look can be selected while conventional AE is already locked, before
+                // updateFilmExposure has initialized the film meter's exposure product.
+                double product = CaptureIntentPolicy.usableExposure(engine.filmIsoSeconds,
+                    engine.currentIso, engine.currentExposureNs);
+                if (product <= 0) return;
+                engine.filmIsoSeconds = product;
+                engine.computeFilmExposure(boxIso, product);
+                engine.filmKey = engine.filmKeyFor(boxIso);
+            } else {
+                double want = engine.meterDesiredIsoSeconds(engine.meterMean(VulkanRenderer.nativeGetLastRawMean()));
+                want = CaptureIntentPolicy.usableExposure(want, engine.currentIso, engine.currentExposureNs);
+                if (want <= 0) return;
+                engine.chooseIsoAndShutter(want);
+            }
+            engine.applyManualExposure();
+        }
+    }
+
     private volatile boolean filmIsoMode = true;
     private volatile int pushStops = 0;
     private volatile boolean autoGain = false;
@@ -846,7 +875,10 @@ public class CameraEngine {
      * Shutter dial. ns > 0 sets a manual speed (clamped to the sensor's range; preview frame
      * rate drops with long speeds); 0 returns to A (Auto moves the shutter at the film's ISO).
      */
-    public void setManualShutterNs(long ns) { manualShutterNs = Math.max(0L, ns); }
+    public void setManualShutterNs(long ns) {
+        manualShutterNs = Math.max(0L, ns);
+        if (motionFreeze) requestCaptureIntentReapply();
+    }
     /** Video mode keeps the shutter at 1/30 s or faster so the take runs at 30 fps. */
     public void setVideoMode(boolean video) {
         boolean changed = (videoMode != video);
@@ -968,6 +1000,8 @@ public class CameraEngine {
         // undrained companion stream running out of buffers, not the long frame itself.
         // Stabilised lenses (wide, tele) can hold 1/15 s by hand, which is one stop less gain; the others stay at 1/30 s.
         long autoCap = (nightAuto && manualShutterNs == 0 && !hasOis) ? Math.min(filmMaxAutoShutterNs, MAX_SHUTTER_NS) : filmMaxAutoShutterNs;
+        if (isMotionFreezeActive()) autoCap = CaptureIntentPolicy.automaticCap(autoCap, minShutterNs,
+            Math.min(deviceMaxShutterNs, slowestShutterNs()), true);
         double tMax = Math.min(autoCap, slowestShutterNs()) * 1e-9;
         double under = (tWanted > tMax) ? Math.log(tWanted / tMax) / Math.log(2.0) : 0.0;
         int pushCap = autoGain ? 3 : 4;   // night merge pays for up to +4 stops of gain
@@ -1050,7 +1084,7 @@ public class CameraEngine {
 
     private String filmKeyFor(int boxIso) {
         return boxIso + "/" + pushStops + "/" + autoGain + "/" + nightAuto + "/" + manualShutterNs + "/" + videoMode + "/" + manualIso
-            + "/" + videoFps + "/" + videoAngleDeg;
+            + "/" + videoFps + "/" + videoAngleDeg + "/" + isMotionFreezeActive();
     }
 
     private void updateFilmExposure(int boxIso, float mean) {
@@ -1301,7 +1335,8 @@ public class CameraEngine {
         this.pendingDngCallback = callback;
         // Lock the grip now: the shutter tap itself can jolt the phone before the next frame lands.
         this.lockedCaptureOrient = currentActiveOrient();
-        if (stackMode == STACK_OFF && slowStill && nightAuto && !videoMode && !stackActive && manualAeActive
+        boolean automaticStacks = CaptureIntentPolicy.automaticStackAllowed(isMotionFreezeActive(), videoMode, stackMode);
+        if (automaticStacks && slowStill && nightAuto && !stackActive && manualAeActive
                 && manualShutterNs == 0 && underexposureEv > 0.3f && captureSession != null && previewBuilder != null) {
             // Stage A4: still too dark at the slowest live shutter (ISO 100 stocks at night). Take
             // a few separate long frames instead; the live stream itself never runs slower.
@@ -1311,14 +1346,14 @@ public class CameraEngine {
             slowFrames = (int) Math.max(3, Math.min(6, Math.round(SLOW_TOTAL_NS / (double) slowExposureNs)));
             stackMode = STACK_SLOW;
             nightRestore = true;
-        } else if (stackMode == STACK_OFF && nightAuto && !videoMode && !stackActive && manualAeActive
+        } else if (automaticStacks && nightAuto && !stackActive && manualAeActive
                 && (autoPushStops > 0.5f || underexposureEv > 0.3f || (filmKey.isEmpty() && currentIso >= 1000))) {
             stackMode = STACK_BURST;
             nightRestore = true;
             burstTarget = (autoPushStops >= 3f) ? 12 : BURST_FRAMES;
         } else if (stackMode == STACK_BURST) {
             burstTarget = BURST_FRAMES;
-        } else if (stackMode == STACK_OFF && autoMerge && !videoMode && !stackActive && gpuMerge()) {
+        } else if (automaticStacks && autoMerge && !stackActive && gpuMerge()) {
             // Stage A3: every photo is a merge of the frames already captured, sized to the light.
             stackMode = STACK_BURST;
             nightRestore = true;
@@ -1406,7 +1441,10 @@ public class CameraEngine {
     private static final long RING_BUDGET_NS = 30_000_000L;   // keeps the RAW stream drained
     private static final long SLOW_MERGE_MS = 400L;           // a merge step slower than this ends the burst
 
-    public void setStackMode(int mode) { stackMode = Math.max(STACK_OFF, Math.min(STACK_TRAILS, mode)); }
+    public void setStackMode(int mode) {
+        stackMode = Math.max(STACK_OFF, Math.min(STACK_TRAILS, mode));
+        if (motionFreeze) requestCaptureIntentReapply();
+    }
     public int getStackMode() { return stackMode; }
     public void setLongExposureMs(long ms) { longExposureMs = Math.max(500L, Math.min(30_000L, ms)); }
     public long getLongExposureMs() { return longExposureMs; }

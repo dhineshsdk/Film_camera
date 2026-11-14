@@ -52,6 +52,8 @@ public class AudioCymatics {
 
     public synchronized void start() {
         if (isRunning.get()) return;
+        // A stopped reader must finish before another worker can use the shared FFT buffers.
+        if (audioThread != null && audioThread.isAlive()) return;
         try {
             int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
@@ -61,41 +63,53 @@ public class AudioCymatics {
 
             if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
                 Log.w(TAG, "AudioRecord not initialized");
+                stop();
                 return;
             }
 
             audioRecord.startRecording();
             isRunning.set(true);
 
-            audioThread = new Thread(this::recordLoop, "AudioCymaticsThread");
+            final AudioRecord recorder = audioRecord;
+            audioThread = new Thread(() -> recordLoop(recorder), "AudioCymaticsThread");
             audioThread.setPriority(Thread.MIN_PRIORITY);
             audioThread.start();
             Log.i(TAG, "Cymatic audio analyzer started (44.1 kHz, 512-pt FFT)");
         } catch (Throwable t) {
             Log.w(TAG, "AudioCymatics start failed: " + t);
+            stop();
         }
     }
 
     public synchronized void stop() {
         isRunning.set(false);
+        // Stop first to unblock AudioRecord.read before waiting for its worker.
+        if (audioRecord != null) {
+            try { audioRecord.stop(); } catch (Throwable ignored) { }
+        }
         if (audioThread != null) {
-            try { audioThread.join(400); } catch (InterruptedException ignored) { }
-            audioThread = null;
+            audioThread.interrupt();
+            try { audioThread.join(400); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (!audioThread.isAlive()) audioThread = null;
         }
         if (audioRecord != null) {
             try {
-                if (audioRecord.getState() == AudioRecord.STATE_INITIALIZED) {
-                    audioRecord.stop();
-                }
                 audioRecord.release();
             } catch (Throwable ignored) { }
             audioRecord = null;
         }
     }
 
-    private void recordLoop() {
-        while (isRunning.get() && audioRecord != null) {
-            int read = audioRecord.read(audioBuffer, 0, FFT_SIZE);
+    private void recordLoop(AudioRecord recorder) {
+        while (isRunning.get()) {
+            int read;
+            try {
+                read = recorder.read(audioBuffer, 0, FFT_SIZE);
+            } catch (IllegalStateException e) {
+                break; // Recorder was stopped/released while a read was in flight.
+            }
             if (read <= 0) continue;
 
             // Apply Hann window and populate FFT arrays

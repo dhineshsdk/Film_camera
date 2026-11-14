@@ -568,6 +568,14 @@
                         <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal">
                             <Button android:id="@+id/btn_film_iso" style="@style/Chip" android:text="Film ISO: On" />
                             <Button android:id="@+id/btn_auto_gain" style="@style/Chip" android:text="Auto Gain: Off" />
+                            <Button android:id="@+id/btn_motion" style="@style/Chip" android:text="Motion: Natural" android:contentDescription="Photo motion priority: Natural or Freeze" />
+                        </LinearLayout>
+                    </HorizontalScrollView>
+                    <TextView style="@style/RowLabel" android:text="SHUTTER" />
+                    <HorizontalScrollView style="@style/ChipRow">
+                        <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal">
+                            <Button android:id="@+id/btn_volume_shutter" style="@style/Chip" android:text="Volume shutter: On"
+                                android:contentDescription="Volume keys release the shutter in Photo and PRO, using the screen shutter timer and busy rules. Video keeps normal volume controls." />
                         </LinearLayout>
                     </HorizontalScrollView>
                     <TextView style="@style/RowLabel" android:text="COLOUR AND FILES" />

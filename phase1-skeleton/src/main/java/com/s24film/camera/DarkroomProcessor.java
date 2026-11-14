@@ -6,7 +6,7 @@ import android.graphics.Matrix;
 /** CPU edit pipeline for the darkroom: geometry first, then tone, colour, vignette and grain. */
 final class DarkroomProcessor {
     static final String[] CROP_NAMES = {"Original", "1:1", "4:5", "3:2", "16:9"};
-    private static final float[] CROP_RATIO = {0f, 1f, 0.8f, 1.5f, 16f / 9f};
+    private static final double[] CROP_RATIO = {0, 1, 4d / 5d, 3d / 2d, 16d / 9d};
 
     static final class Params {
         float ev, contrast, sat, warmth, tint, fade, vignette, grain;   // sat is a multiplier delta, rest -1..1 / 0..1
@@ -33,23 +33,37 @@ final class DarkroomProcessor {
 
     private DarkroomProcessor() { }
 
+    /** Centre-crop bounds {x, y, width, height} in the frame after quarter-turn rotation.
+     * Non-square frames retain their rotated orientation; square frames use the named ratio.
+     * Thus 4:5 is upright on a portrait or square source and 5:4 on a landscape source.
+     */
+    static int[] geometryBounds(int width, int height, int rotation, int crop) {
+        if (width <= 0 || height <= 0 || crop < 0 || crop >= CROP_RATIO.length)
+            throw new IllegalArgumentException("Invalid crop bounds");
+        int w = (rotation & 1) == 0 ? width : height;
+        int h = (rotation & 1) == 0 ? height : width;
+        int cw = w, ch = h;
+        double ratio = CROP_RATIO[crop];
+        if (ratio > 0) {
+            if (h > w) ratio = Math.min(ratio, 1 / ratio);
+            else if (w > h) ratio = Math.max(ratio, 1 / ratio);
+            if ((double) w / h > ratio) cw = Math.max(1, Math.min(w, (int) Math.round(h * ratio)));
+            else ch = Math.max(1, Math.min(h, (int) Math.round(w / ratio)));
+        }
+        return new int[]{(w - cw) / 2, (h - ch) / 2, cw, ch};
+    }
+
     /** Rotate and centre-crop only (also what the "compare" view shows). */
     static Bitmap geometry(Bitmap src, Params p) {
+        int[] bounds = geometryBounds(src.getWidth(), src.getHeight(), p.rot, p.crop);
         Bitmap b = src;
         if ((p.rot & 3) != 0) {
             Matrix m = new Matrix();
             m.postRotate(90f * (p.rot & 3));
             b = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
         }
-        float ratio = CROP_RATIO[p.crop];
-        if (ratio > 0f) {
-            int w = b.getWidth(), h = b.getHeight();
-            // portrait frames take the inverted ratio so "4:5" stays 4:5 upright
-            float r = (h > w) ? 1f / ratio : ratio;
-            int cw = w, ch = h;
-            if ((float) w / h > r) cw = Math.round(h * r); else ch = Math.round(w / r);
-            if (cw != w || ch != h) b = Bitmap.createBitmap(b, (w - cw) / 2, (h - ch) / 2, cw, ch);
-        }
+        if (bounds[2] != b.getWidth() || bounds[3] != b.getHeight())
+            b = Bitmap.createBitmap(b, bounds[0], bounds[1], bounds[2], bounds[3]);
         return b;
     }
 

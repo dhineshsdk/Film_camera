@@ -67,7 +67,7 @@ public class DngSaver {
                                       CaptureResult captureResult, String stockShortName,
                                       Callback callback) {
         diskExecutor.execute(new SaveTask(context, rawImage, characteristics, captureResult, stockShortName,
-            null, 0, 0, null, 0, 0, callback, mainHandler, 0));
+            null, 0, 0, null, 0, 0, callback, mainHandler, jpegRotationDeg));
     }
 
     // masterRgba / gain come from VulkanRenderer.nativeRenderMasterStill / nativeGetMasterGainmap,
@@ -155,6 +155,8 @@ public class DngSaver {
         private final Callback callback;
         private final Handler mainHandler;
         private final int rotationDeg;
+        private final boolean keepDng;
+        private final int ratedExposureIndex;
 
         SaveTask(Context context, Image rawImage, CameraCharacteristics characteristics,
                  CaptureResult captureResult, String stockShortName,
@@ -162,6 +164,8 @@ public class DngSaver {
                  byte[] gain, int gainW, int gainH,
                  Callback callback, Handler mainHandler, int rotationDeg) {
             this.rotationDeg = rotationDeg;
+            this.keepDng = saveDng;
+            this.ratedExposureIndex = exposureIndex;
             this.context = context;
             this.rawImage = rawImage;
             this.characteristics = characteristics;
@@ -215,6 +219,7 @@ public class DngSaver {
         public void run() {
             final long tSave = System.nanoTime();
             String timeStamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
+            String captureId = timeStamp + "_" + java.util.UUID.randomUUID().toString();
             // "Folder/name" puts the frame in a sub-folder of DCIM/S24Film (compare sets).
             File dir = STORAGE_DIR;
             String name = stockShortName;
@@ -224,18 +229,21 @@ public class DngSaver {
                 name = name.substring(slash + 1);
                 if (!dir.exists()) dir.mkdirs();
             }
-            File outDng = new File(dir, "IMG_" + timeStamp + ".dng");
-            File outJpg = new File(dir, "IMG_" + timeStamp + "_" + name + ".jpg");
+            File outDng = new File(dir, "IMG_" + captureId + ".dng");
+            File outJpg = new File(dir, "IMG_" + captureId + "_" + name + ".jpg");
 
             long dngBytes = 0;
             long jpgBytes = 0;
+            File partialDng = null;
+            File partialJpg = null;
 
             try {
                 // 1. Optional RAW DNG (off by default: the developed film JPEG is the output)
-                if (saveDng && characteristics != null && captureResult != null) {
+                if (keepDng && characteristics != null && captureResult != null) {
                     try {
+                        partialDng = File.createTempFile(".raw-", ".partial", dir);
                         try (DngCreator dngCreator = new DngCreator(characteristics, captureResult);
-                             FileOutputStream fos = new FileOutputStream(outDng)) {
+                             FileOutputStream fos = new FileOutputStream(partialDng)) {
                             Integer sensorOrient = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
                             Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
                             boolean isFront = (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT);
@@ -251,15 +259,15 @@ public class DngSaver {
                             long start = System.currentTimeMillis();
                             dngCreator.writeImage(fos, rawImage);
                             fos.flush();
+                            fos.getFD().sync();
                             long elapsed = System.currentTimeMillis() - start;
-                            dngBytes = outDng.length();
+                            dngBytes = partialDng.length();
                             Log.i(TAG, "Saved DNG: " + outDng.getAbsolutePath() + " (" + (dngBytes / (1024 * 1024)) + " MB, exif " + exifOrient + ") in " + elapsed + " ms");
                         }
+                        CaptureManifest.publish(partialDng, outDng);
                     } catch (Throwable t) {
                         Log.e(TAG, "DngCreator failed to save DNG: " + t.getMessage(), t);
-                        if (outDng.exists()) {
-                            outDng.delete();
-                        }
+                        if (partialDng != null) partialDng.delete();
                         dngBytes = 0;
                     }
                 }
@@ -276,7 +284,11 @@ public class DngSaver {
                     rgba = VulkanRenderer.nativeCaptureLastRgba(dims);
                 }
                 masterRgba = null;
-                if (rgba != null && dims[0] > 0 && dims[1] > 0) {
+                if (rgba == null || dims[0] <= 0 || dims[1] <= 0
+                        || (long) dims[0] * dims[1] * 4 > rgba.length) {
+                    throw new java.io.IOException("No valid rendered frame available; JPEG was not saved");
+                }
+                {
                     Bitmap bmp = Bitmap.createBitmap(dims[0], dims[1], Bitmap.Config.ARGB_8888);
                     bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgba));
                     rgba = null;
@@ -296,57 +308,91 @@ public class DngSaver {
                     long tEnc = System.nanoTime();
                     JpegBuffer jpeg = new JpegBuffer(12 << 20);
                     try {
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 98, jpeg);
+                        if (!bmp.compress(Bitmap.CompressFormat.JPEG, 98, jpeg)) {
+                            throw new java.io.IOException("JPEG compression failed");
+                        }
                     } finally {
                         bmp.recycle();
+                    }
+                    if (!CaptureManifest.validJpeg(jpeg.data(), jpeg.size())) {
+                        throw new java.io.IOException("JPEG encoder returned invalid or empty data");
                     }
                     long tWrite = System.nanoTime();
                     byte[] exifSeg = null;
                     try {
-                        exifSeg = exifSegment(captureResult, timeStamp);
+                        exifSeg = exifSegment(captureResult, timeStamp, ratedExposureIndex);
                     } catch (Throwable t) {
                         Log.w(TAG, "EXIF build failed: " + t.getMessage());
                     }
-                    try (FileOutputStream jfos = new FileOutputStream(outJpg)) {
+                    partialJpg = File.createTempFile(".jpeg-", ".partial", dir);
+                    try (FileOutputStream jfos = new FileOutputStream(partialJpg)) {
                         writeJpegWithExif(jfos, jpeg.data(), jpeg.size(), exifSeg);
+                        jfos.flush();
+                        jfos.getFD().sync();
                     }
+                    CaptureManifest.publish(partialJpg, outJpg);
                     jpeg = null;
                     jpgBytes = outJpg.length();
+                    if (jpgBytes <= 0) throw new java.io.IOException("Published JPEG is missing or empty");
                     Log.i(TAG, "Saved Master Film JPEG: " + outJpg.getAbsolutePath() + " (" + (jpgBytes / 1024) + " KB)"
                         + " encode " + ((tWrite - tEnc) / 1_000_000) + " ms, write " + ((System.nanoTime() - tWrite) / 1_000_000)
                         + " ms, save total " + ((System.nanoTime() - tSave) / 1_000_000) + " ms");
                 }
 
-                // 3. Index immediately into Samsung Gallery / Android MediaStore
-                if (context != null) {
-                    ArrayList<String> paths = new ArrayList<>();
-                    ArrayList<String> mimeTypes = new ArrayList<>();
-                    if (outJpg.exists() && outJpg.length() > 0) {
-                        paths.add(outJpg.getAbsolutePath());
-                        mimeTypes.add("image/jpeg");
-                    }
-                    if (outDng.exists() && outDng.length() > 0) {
-                        paths.add(outDng.getAbsolutePath());
-                        mimeTypes.add("image/x-adobe-dng");
-                    }
-                    if (!paths.isEmpty()) {
-                        MediaScannerConnection.scanFile(
-                            context,
-                            paths.toArray(new String[0]),
-                            mimeTypes.toArray(new String[0]),
-                            new ScanListener()
-                        );
-                    }
+                // A sidecar is optional: a metadata failure must not turn a published photo into
+                // an apparent failed capture (or encourage deleting/retrying a good photograph).
+                try {
+                    String json = CaptureManifest.json(outJpg.getName(),
+                        dngBytes > 0 && outDng.isFile() ? outDng.getName() : null,
+                        captureResult != null ? captureResult.get(CaptureResult.SENSOR_SENSITIVITY) : null,
+                        captureResult != null ? captureResult.get(CaptureResult.SENSOR_EXPOSURE_TIME) : null,
+                        captureResult != null ? captureResult.get(CaptureResult.LENS_APERTURE) : null,
+                        captureResult != null ? captureResult.get(CaptureResult.LENS_FOCAL_LENGTH) : null,
+                        captureResult != null ? captureResult.get(CaptureResult.SENSOR_TIMESTAMP) : null,
+                        rotationDeg, stockShortName, ratedExposureIndex,
+                        isMaster ? "master" : "viewfinder");
+                    CaptureManifest.write(new File(dir, outJpg.getName() + ".capture.json"), json);
+                } catch (Throwable metadataError) {
+                    Log.w(TAG, "JPEG saved, but capture sidecar could not be saved", metadataError);
                 }
 
+                // 3. Index immediately into Samsung Gallery / Android MediaStore
+                try {
+                    if (context != null) {
+                        ArrayList<String> paths = new ArrayList<>();
+                        ArrayList<String> mimeTypes = new ArrayList<>();
+                        if (outJpg.exists() && outJpg.length() > 0) {
+                            paths.add(outJpg.getAbsolutePath());
+                            mimeTypes.add("image/jpeg");
+                        }
+                        if (outDng.exists() && outDng.length() > 0) {
+                            paths.add(outDng.getAbsolutePath());
+                            mimeTypes.add("image/x-adobe-dng");
+                        }
+                        if (!paths.isEmpty()) {
+                            MediaScannerConnection.scanFile(
+                                context,
+                                paths.toArray(new String[0]),
+                                mimeTypes.toArray(new String[0]),
+                                new ScanListener()
+                            );
+                        }
+                    }
+                } catch (Throwable scanError) {
+                    Log.w(TAG, "JPEG saved, but media scan failed", scanError);
+                }
                 mainHandler.post(new NotifySuccessTask(callback,
-                    (outDng.exists() ? outDng.getAbsolutePath() : ""),
+                    (dngBytes > 0 && outDng.isFile() ? outDng.getAbsolutePath() : ""),
                     (outJpg.exists() ? outJpg.getAbsolutePath() : ""),
                     dngBytes, jpgBytes));
             } catch (Throwable e) {
                 Log.e(TAG, "Failed to write capture: " + e.getMessage(), e);
                 mainHandler.post(new NotifyErrorTask(callback, e.getMessage()));
             } finally {
+                masterRgba = null;
+                gain = null;
+                if (partialJpg != null) partialJpg.delete();
+                if (partialDng != null) partialDng.delete();
                 try {
                     rawImage.close();
                 } catch (Throwable ignored) {}
@@ -357,12 +403,11 @@ public class DngSaver {
     // A minimal EXIF block (camera, shutter, aperture, ISO / film EI, focal length, time), inserted
     // after SOI/APP0 by writeJpegWithExif. Bitmap.compress writes none. Inserting ahead of the Ultra HDR MPF segment
     // keeps the gain map valid: MPF offsets are relative to the MPF header, which moves with it.
-    static byte[] exifSegment(CaptureResult r, String timeStamp) {
+    static byte[] exifSegment(CaptureResult r, String timeStamp, int ei) {
         Long expNs = (r != null) ? r.get(CaptureResult.SENSOR_EXPOSURE_TIME) : null;
         Integer sens = (r != null) ? r.get(CaptureResult.SENSOR_SENSITIVITY) : null;
         Float fNum = (r != null) ? r.get(CaptureResult.LENS_APERTURE) : null;
         Float focal = (r != null) ? r.get(CaptureResult.LENS_FOCAL_LENGTH) : null;
-        int ei = exposureIndex;
         int iso = (ei > 0) ? ei : (sens != null ? sens : 0);
         String date = timeStamp.length() >= 15
             ? timeStamp.substring(0, 4) + ":" + timeStamp.substring(4, 6) + ":" + timeStamp.substring(6, 8) + " "
