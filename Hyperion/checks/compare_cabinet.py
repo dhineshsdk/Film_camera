@@ -1,10 +1,18 @@
 """Compare this fixed cabinet test scene locally. Crops are specific to this framing."""
+import argparse
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps
 
-root = Path(__file__).resolve().parents[1] / "local" / "neutral"
-names = {"samsung": "Samsung Photo", "frame": "Camera2 JPEG", "studio": "Studio · Portra 400"}
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--neutral", action="store_true", help="Compare integrated Neutral with Samsung Photo")
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1] / "local" / ("neutral821" if args.neutral else "neutral")
+names = {"samsung": "Samsung Photo"}
+if args.neutral:
+    names["live"] = "Studio 8.2.1 · Neutral"
+else:
+    names.update({"frame": "Camera2 JPEG", "studio": "Studio · Portra 400"})
 wood = np.s_[940:1260, 150:620]
 wall = np.s_[410:1130, 1980:2170]
 cards = []
@@ -19,11 +27,8 @@ for tag, title in names.items():
             exif = im.getexif().get_ifd(34665)
             crop = ImageOps.fit(ImageOps.exif_transpose(im), (4000, 2252))
         if i == 2:
-            crop.thumbnail((1200, 676))
-            crop.save(root / f"{tag}.png")
+            crop.resize((1200, 676), Image.Resampling.LANCZOS).save(root / f"{tag}.png")
             cards.append(f'<article><h2>{title}</h2><a href="{path.name}"><img src="{tag}.png" alt="{title}"></a></article>')
-            with Image.open(path) as im:
-                crop = ImageOps.fit(ImageOps.exif_transpose(im), (4000, 2252))
         rgb = np.asarray(crop, dtype=np.float32)
         y = rgb @ np.array([.2126, .7152, .0722], dtype=np.float32)
         values.append([y[wood].mean(), y[wall].mean(), (y >= 250).mean()*100])

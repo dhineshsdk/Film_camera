@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="820"
-    android:versionName="8.2-Studio-glass-all12"
+    android:versionCode="821"
+    android:versionName="8.2.1-Studio-neutral"
     android:compileSdkVersion="34"
     android:compileSdkVersionCodename="14"
     package="com.s24film.studio"
@@ -32,6 +32,9 @@
         android:label="Magix Studio" android:name="studio.Studio"
         android:icon="@*com.s24film.camera:mipmap/ic_launcher"
         android:largeHeap="true">
+        <activity android:name="studio.NeutralPhoto" android:exported="false"
+            android:enableOnBackInvokedCallback="true"
+            android:screenOrientation="portrait"/>
         <activity
             android:name="com.s24film.camera.MainActivity"
             android:exported="true"

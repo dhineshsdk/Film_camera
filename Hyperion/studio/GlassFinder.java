@@ -1479,6 +1479,21 @@ public final class GlassFinder {
     sub.setPadding(0, dp(2), 0, dp(10));
     sheetBody.addView(sub);
 
+    if (state.cameraMode == 0) {
+      LinearLayout neutral = pillAction(GlassIcons.CAMERA, "Neutral  ·  1×  ·  JPEG", GlassTokens.ACCENT_WARM, v -> {
+        if (state.recording || state.captureInFlight || !state.isCaptureReady()) {
+          showNotice("Wait for the camera to finish");
+          return;
+        }
+        GlassHaptics.selectionTick(v);
+        closeSheet();
+        activity.startActivity(new Intent(activity, NeutralPhoto.class));
+      });
+      neutral.setContentDescription("Open Neutral camera");
+      neutral.setBackground(GlassMaterials.glassPill(activity, 24, false));
+      sheetBody.addView(neutral, new LinearLayout.LayoutParams(-1, dp(48)));
+    }
+
     LinearLayout bar = row();
     boolean isFav = catalog.isFavorite(activeIdx);
     bar.addView(

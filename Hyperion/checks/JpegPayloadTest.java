@@ -1,4 +1,5 @@
 package studio.checks;
+import studio.capture.JpegPayload;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;

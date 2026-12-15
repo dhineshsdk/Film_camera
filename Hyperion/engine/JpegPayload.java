@@ -1,11 +1,11 @@
-package studio.checks;
+package studio.capture;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
 /** The camera may expose an entire reused allocation. Export only the primary SDR JPEG. */
-final class JpegPayload {
-    static ByteBuffer primary(ByteBuffer input) throws IOException {
+public final class JpegPayload {
+    public static ByteBuffer primary(ByteBuffer input) throws IOException {
         ByteBuffer b=input.slice();
         if(b.remaining()<4 || b.getShort()!=(short)0xffd8)throw new IOException("Missing SOI");
         boolean scan=false,seenScan=false;

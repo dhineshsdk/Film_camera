@@ -62,3 +62,26 @@ python checks/trace_cabinet.py
 ```
 
 Collect the inputs before running the Python command. Keep the previous and revised Studio outputs in local/trace and local/corrected respectively, and the manual Camera2 results in local/matched. In each directory store the matching instrumentation output as session.log. Use the filenames studio1.jpg through studio3.jpg for the corresponding DCIM photos. Pull master1.ppm through master3.ppm from the Studio external cache after each run. In the revised run also copy finder1.png through finder3.png as preview1.png through preview3.png. Pull frame1.jpg through frame3.jpg from the checks external cache under matched. The Samsung reference comes from local/neutral as above. Select ISO and ns using the MASTER values from the source run. The script rejects inconsistent exposures and unexpected master orientation.
+
+## Neutral in Studio 8.2.1
+
+In the Glass Photo finder, tap the film name, then Neutral. Studio pauses the film session and opens a rear 1× Camera2 session with 3:4 preview, continuous focus and automatic exposure and white balance. Tap to meter and focus. The focus area clears after 3.5 seconds. Press the shutter or volume key to save a primary SDR JPEG to DCIM/Magix through MediaStore. Film and system Back return to the previous stock. A pending capture delays that return until publication completes. A failed save leaves the viewfinder open.
+
+Neutral uses the vendor JPEG processing path. It skips Studio RAW development, film profiles, lens simulation, depth effects, custom aspect crops and the low-light JPEG finish. It does not promise the same HDR or computational processing as Samsung Photo. The JPEG parser deliberately exports only the primary image. The first implementation targets the rear 4:3 stream on the S24+.
+
+### Sensor audit
+
+Three Portra 400 captures at ISO 400 and 42.275 ms reported a 1023 white level, static black level 0, no dynamic black data and Camera2 tone mode 1. Auto scene white balance was active. Renderer red gains were 1.451–1.456 against camera values of 1.417–1.423. Blue gains were 2.312–2.319 against 2.356–2.362. The engine constrains the neutral point using the DNG color model and sends the corresponding forward matrix to Vulkan. The platform color correction transform is not interchangeable with this forward matrix. The result metadata does not expose the film shader's internal tone curve.
+
+No sensor calibration changes were applied. The static fallback is a reported value, not a measured optical black point. These traces cannot rule out color transform or tone curve differences later in the pipeline.
+
+### Studio 8.2.1 device results
+
+The on-screen shutter and volume key published three 4000 × 3000 photos. Tap-to-publication times were 638, 498 and 438 ms, including the JPEG and MediaStore write. These are not sensor shutter lag measurements. The two additional immediate-return shots decoded successfully after testing the Film button and Android Back. Tap metering changed ISO from 1034 on wood to 570 on the wall at roughly 1/33 second.
+
+| Three-shot mean | ISO | Exposure | Wood | Wall | Luma ≥250 | Color fluctuation |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Samsung Photo | 2000 | 1/100 s | 46.90 | 163.52 | 0.03% | 1.15 |
+| Studio Neutral | 608 | 1/33 s | 40.24 | 162.01 | 0.50% | 1.35 |
+
+The bright wall is similar. Shadows, near-white pixels and color variation still differ. Further tests need moving subjects, backlight and a neutral gray target. To regenerate the cabinet comparison, put live1.jpg through live3.jpg and samsung1.jpg through samsung3.jpg in local/neutral821 and run `python checks/compare_cabinet.py --neutral`.

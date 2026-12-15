@@ -223,7 +223,18 @@ public final class OpticsRun extends Sweep {
                         out.write(("P6\n"+(w/step)+" "+(h/step)+"\n255\n").getBytes("US-ASCII"));
                         out.write(rgb);
                     }
+                    android.hardware.camera2.CameraCharacteristics chars=
+                        (android.hardware.camera2.CameraCharacteristics)field(camera,"characteristics");
                     report("MASTER "+new JSONObject().put("seq",seq).put("width",w).put("height",h)
+                        .put("staticBlack",field(camera,"staticBlackLevel"))
+                        .put("dynamicBlack",Arrays.toString(meta.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)))
+                        .put("white",chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL))
+                        .put("autoSceneWb",field(camera,"autoSceneWb"))
+                        .put("rendererGains",Arrays.asList(field(camera,"dngGainR"),field(camera,"dngGainG"),field(camera,"dngGainB")))
+                        .put("neutralPoint",Arrays.toString(meta.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)))
+                        .put("deviceGains",String.valueOf(meta.get(CaptureResult.COLOR_CORRECTION_GAINS)))
+                        .put("deviceMatrix",String.valueOf(meta.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)))
+                        .put("toneMode",meta.get(CaptureResult.TONEMAP_MODE))
                         .put("rotation",field(job,"rotationDeg")).put("iso",meta.get(CaptureResult.SENSOR_SENSITIVITY))
                         .put("ns",meta.get(CaptureResult.SENSOR_EXPOSURE_TIME)));
                 }catch(Exception e){failure[0]=e;}

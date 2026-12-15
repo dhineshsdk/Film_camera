@@ -1,0 +1,372 @@
+package studio;
+
+import android.app.Activity;
+import android.content.*;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.camera2.*;
+import android.hardware.camera2.params.*;
+import android.media.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.MediaStore;
+import android.util.*;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import studio.capture.JpegPayload;
+
+/** Independent Camera2 session. Returning to Film resumes the previous stock and settings. */
+public final class NeutralPhoto extends Activity implements SurfaceHolder.Callback {
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private final ExecutorService disk=Executors.newSingleThreadExecutor();
+    private SurfaceView view;
+    private TextView info,message;
+    private View ring,shutter;
+    private CameraManager manager;
+    private CameraCharacteristics chars;
+    private CameraDevice device;
+    private CameraCaptureSession session;
+    private CaptureRequest.Builder preview;
+    private ImageReader reader;
+    private Size buffer,jpeg;
+    private String id;
+    private OrientationEventListener orientation;
+    private int rotation,phoneAngle,epoch,attempts;
+    private boolean resumed,opening,ready,busy,saving,returnAfterSave;
+    private long started,lastInfo;
+    private final Runnable resetFocus=()->focus(null);
+    private final Runnable timeout=()->{
+        if(busy && !saving){returnAfterSave=false;close();status("Capture timed out · tap to retry");}
+    };
+    private final Runnable clearMessage=()->status("");
+    private int dp(int n){return GlassTokens.dp(this,n);}
+    private TextView label(String s,int size,int color){
+        TextView t=new TextView(this);
+        t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setGravity(Gravity.CENTER);
+        t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        return t;
+    }
+    private GradientDrawable round(int color,int border,int radius){
+        GradientDrawable d=new GradientDrawable();
+        d.setCornerRadius(dp(radius));d.setColor(color);
+        if(border!=0)d.setStroke(dp(2),border);
+        return d;
+    }
+    private void status(String text){
+        main.removeCallbacks(clearMessage);
+        message.setText(text);
+    }
+    private void controls(){
+        shutter.setEnabled(ready && !busy);
+        shutter.setAlpha(ready && !busy?1f:.4f);
+    }
+    private static Size pick(Size[] sizes,long target){
+        return Arrays.stream(sizes).filter(s->s.getWidth()*3==s.getHeight()*4)
+            .min(Comparator.comparingLong(s->Math.abs((long)s.getWidth()*s.getHeight()-target)))
+            .orElseThrow(()->new IllegalArgumentException("No 4:3 stream"));
+    }
+    @Override protected void onCreate(Bundle b){
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        LinearLayout root=new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.setBackgroundColor(Color.BLACK);
+        root.setOnApplyWindowInsetsListener((v,i)->{
+            Insets in=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+            v.setPadding(in.left,in.top,in.right,in.bottom);return i;
+        });
+        FrameLayout top=new FrameLayout(this);
+        TextView back=label("‹  Film",15,GlassTokens.ACCENT_WARM);
+        back.setContentDescription("Return to film camera");
+        back.setOnClickListener(v->{GlassHaptics.selectionTick(v);returnToFilm();});
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::returnToFilm);
+        top.addView(back,new FrameLayout.LayoutParams(dp(82),dp(52),Gravity.START|Gravity.CENTER_VERTICAL));
+        TextView title=label("NEUTRAL",13,Color.WHITE);
+        title.setLetterSpacing(.14f);
+        top.addView(title,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+        TextView format=label("3:4   JPEG",11,GlassTokens.TEXT_SECONDARY);
+        top.addView(format,new FrameLayout.LayoutParams(dp(90),-2,Gravity.END|Gravity.CENTER_VERTICAL));
+        root.addView(top,new LinearLayout.LayoutParams(-1,dp(56)));
+        info=label("Auto exposure  ·  Auto white balance",12,GlassTokens.TEXT_SECONDARY);
+        root.addView(info,new LinearLayout.LayoutParams(-1,dp(30)));
+        FrameLayout box=new FrameLayout(this);
+        FrameLayout frame=new FrameLayout(this);
+        view=new SurfaceView(this);
+        frame.addView(view,new FrameLayout.LayoutParams(-1,-1));
+        ring=new View(this);
+        ring.setBackground(round(0,GlassTokens.ACCENT_WARM,32));
+        ring.setVisibility(View.GONE);
+        frame.addView(ring,new FrameLayout.LayoutParams(dp(52),dp(52)));
+        box.addView(frame,new FrameLayout.LayoutParams(1,1,Gravity.CENTER));
+        box.addOnLayoutChangeListener((v,l,t,r,bt,ol,ot,or,ob)->{
+            int w=Math.min(r-l,(bt-t)*3/4);
+            if(w>0 && frame.getLayoutParams().width!=w)
+                frame.setLayoutParams(new FrameLayout.LayoutParams(w,w*4/3,Gravity.CENTER));
+        });
+        root.addView(box,new LinearLayout.LayoutParams(-1,0,1));
+        message=label("",13,GlassTokens.ACCENT_WARM);
+        message.setOnClickListener(v->{if(!ready && !opening && !busy){close();attempts=0;open();}});
+        root.addView(message,new LinearLayout.LayoutParams(-1,dp(44)));
+        shutter=new View(this);
+        shutter.setBackground(round(GlassTokens.SHUTTER_CORE,0xffa0a0a0,42));
+        shutter.setContentDescription("Take neutral photo");
+        shutter.setOnClickListener(v->capture());
+        controls();
+        root.addView(shutter,new LinearLayout.LayoutParams(dp(74),dp(74)));
+        root.addView(label("1×   ·   Tap to focus",12,GlassTokens.TEXT_SECONDARY),
+                new LinearLayout.LayoutParams(-1,dp(44)));
+        setContentView(root);
+        view.setOnTouchListener((v,e)->{
+            if(e.getActionMasked()==MotionEvent.ACTION_UP && ready && !busy) {
+                GlassHaptics.selectionTick(v);
+                float x=e.getX(),y=e.getY();
+                ring.setX(x-dp(26));ring.setY(y-dp(26));ring.setVisibility(View.VISIBLE);
+                focus(new PointF(x/v.getWidth(),y/v.getHeight()));
+            }
+            return true;
+        });
+        orientation=new OrientationEventListener(this){
+            public void onOrientationChanged(int angle){
+                if(angle<0)return;
+                int snapped=((angle+45)/90*90)%360;
+                if(Math.abs((angle-snapped+540)%360-180)<35)phoneAngle=snapped;
+            }
+        };
+        try {
+            manager=getSystemService(CameraManager.class);
+            for(String key:manager.getCameraIdList()){
+                CameraCharacteristics c=manager.getCameraCharacteristics(key);
+                if(!Objects.equals(c.get(CameraCharacteristics.LENS_FACING),CameraCharacteristics.LENS_FACING_BACK))continue;
+                StreamConfigurationMap map=c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                jpeg=pick(map.getOutputSizes(ImageFormat.JPEG),12000000);
+                buffer=pick(map.getOutputSizes(SurfaceHolder.class),1200000);
+                rotation=c.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                chars=c;id=key;break;
+            }
+            if(id==null)throw new IllegalStateException("no rear camera");
+            view.getHolder().addCallback(this);
+            view.getHolder().setFixedSize(buffer.getWidth(),buffer.getHeight());
+        }catch(Exception e){status("Rear camera unavailable · return to Film");}
+    }
+    private void returnToFilm(){
+        if(!busy){finish();return;}
+        returnAfterSave=true;
+        status("Saving before returning to Film…");
+    }
+    @Override public void onBackPressed(){returnToFilm();}
+    @Override protected void onResume(){super.onResume();resumed=true;orientation.enable();attempts=0;open();}
+    @Override protected void onPause(){resumed=false;orientation.disable();close();super.onPause();}
+    @Override protected void onDestroy(){disk.shutdown();super.onDestroy();}
+    public void surfaceCreated(SurfaceHolder h){}
+    public void surfaceChanged(SurfaceHolder h,int f,int w,int height){open();}
+    public void surfaceDestroyed(SurfaceHolder h){close();}
+    private void close(){
+        epoch++;opening=false;ready=false;
+        main.removeCallbacks(resetFocus);main.removeCallbacks(timeout);
+        ring.setVisibility(View.GONE);
+        if(!saving){busy=false;returnAfterSave=false;}
+        if(session!=null)session.close();
+        if(device!=null)device.close();
+        if(reader!=null){
+            ImageReader closing=reader;
+            closing.setOnImageAvailableListener(null,null);
+            if(saving)disk.execute(closing::close);
+            else closing.close();
+        }
+        session=null;device=null;reader=null;preview=null;
+        controls();
+    }
+    private void failed(int token,String reason){
+        if(token!=epoch)return;
+        close();
+        status(reason+" · tap to retry");
+    }
+    private void open(){
+        if(!resumed || opening || device!=null || id==null)return;
+        SurfaceHolder h=view.getHolder();
+        Rect area=h.getSurfaceFrame();
+        if(!h.getSurface().isValid() || area.width()!=buffer.getWidth() || area.height()!=buffer.getHeight())return;
+        if(checkSelfPermission("android.permission.CAMERA")!=0){status("Camera permission required");return;}
+        int token=++epoch;
+        status("Starting camera…");opening=true;
+        main.postDelayed(()->{if(token==epoch && !ready)failed(token,"Camera timeout");},6500);
+        try{
+            manager.openCamera(id,new CameraDevice.StateCallback(){
+                public void onOpened(CameraDevice d){
+                    if(token!=epoch){d.close();return;}
+                    device=d;
+                    configure(token,h.getSurface());
+                }
+                public void onDisconnected(CameraDevice d){d.close();failed(token,"Camera disconnected");}
+                public void onError(CameraDevice d,int error){
+                    d.close();
+                    if(token!=epoch)return;
+                    if(error==ERROR_CAMERA_IN_USE && attempts++<2){
+                        close();main.postDelayed(NeutralPhoto.this::open,350);
+                    }else failed(token,"Camera unavailable");
+                }
+            },main);
+        }catch(Exception e){failed(token,"Cannot open camera");}
+    }
+    private void configure(int token,Surface surface){
+        try{
+            reader=ImageReader.newInstance(jpeg.getWidth(),jpeg.getHeight(),ImageFormat.JPEG,2);
+            reader.setOnImageAvailableListener(src->{
+                if(token!=epoch || src!=reader)return;
+                Image image=src.acquireNextImage();
+                if(image==null)return;
+                if(!busy || saving){image.close();return;}
+                saving=true;
+                main.removeCallbacks(timeout);
+                disk.execute(()->save(image));
+            },main);
+            device.createCaptureSession(Arrays.asList(surface,reader.getSurface()),new CameraCaptureSession.StateCallback(){
+                public void onConfigured(CameraCaptureSession s){
+                    if(token!=epoch){s.close();return;}
+                    session=s;
+                    try{
+                        preview=device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                        preview.addTarget(surface);
+                        auto(preview);
+                        session.setRepeatingRequest(preview.build(),feedback,main);
+                    }catch(Exception e){failed(token,"Preview unavailable");}
+                }
+                public void onConfigureFailed(CameraCaptureSession s){s.close();failed(token,"Preview unavailable");}
+            },main);
+        }catch(Exception e){failed(token,"Stream unavailable");}
+    }
+    private static void auto(CaptureRequest.Builder b){
+        b.set(CaptureRequest.CONTROL_MODE,CaptureRequest.CONTROL_MODE_AUTO);
+        b.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_ON);
+        b.set(CaptureRequest.CONTROL_AWB_MODE,CaptureRequest.CONTROL_AWB_MODE_AUTO);
+        b.set(CaptureRequest.FLASH_MODE,CaptureRequest.FLASH_MODE_OFF);
+        b.set(CaptureRequest.CONTROL_EFFECT_MODE,CaptureRequest.CONTROL_EFFECT_MODE_OFF);
+    }
+    private final CameraCaptureSession.CaptureCallback feedback=new CameraCaptureSession.CaptureCallback(){
+        public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest q,TotalCaptureResult result){
+            if(s!=session)return;
+            Integer iso=result.get(CaptureResult.SENSOR_SENSITIVITY);
+            Long ns=result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+            if(!ready){
+                Integer ae=result.get(CaptureResult.CONTROL_AE_STATE);
+                if(Objects.equals(ae,CaptureResult.CONTROL_AE_STATE_SEARCHING))return;
+                ready=true;opening=false;attempts=0;controls();status("");
+            }
+            long now=SystemClock.elapsedRealtime();
+            if(now-lastInfo>300 && iso!=null && ns!=null && ns>0){
+                lastInfo=now;
+                info.setText("1/"+Math.round(1e9/ns)+" s     ISO "+iso+"     AWB");
+            }
+            Integer af=result.get(CaptureResult.CONTROL_AF_STATE);
+            if(ring.getVisibility()==View.VISIBLE && !ring.isSelected() && Objects.equals(af,CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED)){
+                ring.setSelected(true);
+                ring.setBackground(round(0,GlassTokens.ACCENT_FOCUS,32));
+            }
+        }
+    };
+    private void focus(PointF tap){
+        main.removeCallbacks(resetFocus);
+        if(!ready || session==null)return;
+        try{
+            preview.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+            session.capture(preview.build(),null,main);
+            preview.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+            if(tap==null){
+                preview.set(CaptureRequest.CONTROL_AF_REGIONS,null);
+                preview.set(CaptureRequest.CONTROL_AE_REGIONS,null);
+                preview.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                ring.setVisibility(View.GONE);
+            }else{
+                ring.setSelected(false);
+                ring.setBackground(round(0,GlassTokens.ACCENT_WARM,32));
+                Rect sensor=chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+                float x=rotation==270?1-tap.y:tap.y, y=rotation==270?tap.x:1-tap.x;
+                int size=Math.min(sensor.width(),sensor.height())/7;
+                int l=Math.max(0,Math.min(sensor.width()-size,(int)(x*sensor.width())-size/2));
+                int t=Math.max(0,Math.min(sensor.height()-size,(int)(y*sensor.height())-size/2));
+                MeteringRectangle[] regions={new MeteringRectangle(sensor.left+l,sensor.top+t,size,size,900)};
+                if(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE)>0)preview.set(CaptureRequest.CONTROL_AE_REGIONS,regions);
+                if(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF)>0){
+                    preview.set(CaptureRequest.CONTROL_AF_REGIONS,regions);
+                    preview.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_AUTO);
+                    preview.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_START);
+                    session.capture(preview.build(),null,main);
+                    preview.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                }
+                main.postDelayed(resetFocus,3500);
+            }
+            session.setRepeatingRequest(preview.build(),feedback,main);
+        }catch(Exception e){ring.setVisibility(View.GONE);status("Focus unavailable");}
+    }
+    @Override public boolean onKeyDown(int key,KeyEvent e){
+        if(key==KeyEvent.KEYCODE_VOLUME_DOWN || key==KeyEvent.KEYCODE_VOLUME_UP){
+            if(e.getRepeatCount()==0)capture();
+            return true;
+        }
+        return super.onKeyDown(key,e);
+    }
+    private void capture(){
+        if(!ready || busy || session==null)return;
+        busy=true;controls();GlassHaptics.shutterClick(shutter);
+        started=SystemClock.elapsedRealtime();
+        status("Capturing…");main.postDelayed(timeout,8000);
+        try{
+            CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+            auto(still);
+            still.addTarget(reader.getSurface());
+            still.set(CaptureRequest.JPEG_ORIENTATION,(rotation+phoneAngle)%360);
+            still.set(CaptureRequest.CONTROL_AF_MODE,preview.get(CaptureRequest.CONTROL_AF_MODE));
+            still.set(CaptureRequest.CONTROL_AF_REGIONS,preview.get(CaptureRequest.CONTROL_AF_REGIONS));
+            still.set(CaptureRequest.CONTROL_AE_REGIONS,preview.get(CaptureRequest.CONTROL_AE_REGIONS));
+            session.capture(still.build(),new CameraCaptureSession.CaptureCallback(){
+                public void onCaptureFailed(CameraCaptureSession s,CaptureRequest q,CaptureFailure f){
+                    if(s==session && !saving)complete(false);
+                }
+            },main);
+        }catch(Exception e){complete(false);}
+    }
+    private void save(Image image){
+        Uri uri=null;
+        ContentResolver resolver=getContentResolver();
+        boolean ok=false;
+        try(image){
+            ByteBuffer jpegData=JpegPayload.primary(image.getPlanes()[0].getBuffer());
+            ContentValues values=new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME,"IMG_"+System.currentTimeMillis()+"_neutral.jpg");
+            values.put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
+            values.put(MediaStore.Images.Media.RELATIVE_PATH,"DCIM/Magix");
+            values.put(MediaStore.Images.Media.IS_PENDING,1);
+            uri=Objects.requireNonNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values));
+            try(OutputStream out=Objects.requireNonNull(resolver.openOutputStream(uri));
+                java.nio.channels.WritableByteChannel channel=java.nio.channels.Channels.newChannel(out)){
+                while(jpegData.hasRemaining())channel.write(jpegData);
+            }
+            values.clear();values.put(MediaStore.Images.Media.IS_PENDING,0);
+            if(resolver.update(uri,values,null,null)!=1)throw new IOException("Could not publish");
+            ok=true;
+        }catch(Exception e){
+            Log.w("StudioNeutral","Save failed",e);
+            if(uri!=null)try{resolver.delete(uri,null,null);}catch(RuntimeException ignored){}
+        }
+        boolean success=ok;
+        main.post(()->complete(success));
+    }
+    private void complete(boolean ok){
+        main.removeCallbacks(timeout);
+        saving=false;busy=false;
+        if(isDestroyed())return;
+        controls();
+        Log.i("StudioNeutral","published="+ok+" elapsedMs="+(SystemClock.elapsedRealtime()-started));
+        if(returnAfterSave && ok){finish();return;}
+        returnAfterSave=false;
+        status(ok?"Saved to Magix":"Photo could not be saved");
+        main.postDelayed(clearMessage,1900);
+    }
+}

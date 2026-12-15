@@ -1,4 +1,5 @@
 package studio.checks;
+import studio.capture.JpegPayload;
 
 import android.app.*;
 import android.content.*;
