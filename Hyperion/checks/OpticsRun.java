@@ -6,6 +6,8 @@ import android.os.*;
 import java.io.*;
 import java.lang.reflect.*;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import android.hardware.camera2.CaptureResult;
 import org.json.JSONObject;
 
 /** Studio-only instrumentation. Each accepted request saves a real photograph. */
@@ -138,7 +140,7 @@ public final class OpticsRun extends Sweep {
             if(stamp>seen && age>=0 && age<500000000L){seen=stamp;frames++;}
         }
         require(frames>=3,"fresh RAW timeout");
-        if(name.equals("clean") && "1".equals(args.getString("finder","0"))){
+        if((name.equals("clean") || name.equals("trace")) && "1".equals(args.getString("finder","0"))){
             ui(()->governor.getClass().getMethod("notifyInteraction").invoke(governor));
             Thread.sleep(750);
             android.graphics.Bitmap b=getUiAutomation().takeScreenshot();
@@ -188,6 +190,54 @@ public final class OpticsRun extends Sweep {
                 .put("width",bounds.outWidth).put("height",bounds.outHeight);
         report("OPTICS "+row);
         ui(this::guard);
+    }
+
+    // Test-only tap at the native master -> StillWorker handoff. Sample before
+    // enqueueing so the in-place finish cannot race the read. Exclude these
+    // runs from latency benchmarks. Never keep the full master after submission.
+    private void traceSeries(int n,Object clean)throws Exception {
+        Object saver=field(a,"dngSaver");
+        Field disk=saver.getClass().getDeclaredField("diskExecutor");
+        disk.setAccessible(true);
+        ExecutorService worker=(ExecutorService)disk.get(saver);
+        int[] samples={0};
+        Throwable[] failure={null};
+        Object probe=Proxy.newProxyInstance(getClass().getClassLoader(),new Class<?>[]{ExecutorService.class},
+                (proxy,method,params)->{
+            if(method.getName().equals("execute") && params[0].getClass().getName().endsWith("$SaveTask")){
+                try{
+                    Object job=params[0];
+                    byte[] rgba=(byte[])field(job,"masterRgba");
+                    int w=(int)field(job,"masterW"),h=(int)field(job,"masterH");
+                    require(w>0 && h>0 && rgba.length==4L*w*h,"bad master");
+                    CaptureResult meta=(CaptureResult)field(job,"captureResult");
+                    int seq=++samples[0];
+                    int step=8;
+                    byte[] rgb=new byte[(w/step)*(h/step)*3];
+                    int p=0;
+                    for(int j=0;j<h/step;j++)for(int i=0;i<w/step;i++){
+                        int off=4*((j*step+step/2)*w+i*step+step/2);
+                        rgb[p++]=rgba[off];rgb[p++]=rgba[off+1];rgb[p++]=rgba[off+2];
+                    }
+                    try(FileOutputStream out=new FileOutputStream(new File(a.getExternalCacheDir(),"master"+seq+".ppm"))){
+                        out.write(("P6\n"+(w/step)+" "+(h/step)+"\n255\n").getBytes("US-ASCII"));
+                        out.write(rgb);
+                    }
+                    report("MASTER "+new JSONObject().put("seq",seq).put("width",w).put("height",h)
+                        .put("rotation",field(job,"rotationDeg")).put("iso",meta.get(CaptureResult.SENSOR_SENSITIVITY))
+                        .put("ns",meta.get(CaptureResult.SENSOR_EXPOSURE_TIME)));
+                }catch(Exception e){failure[0]=e;}
+            }
+            try{return method.invoke(worker,params);}
+            catch(InvocationTargetException e){throw e.getCause();}
+        });
+        disk.set(saver,probe);
+        try{
+            for(int i=1;i<=n;i++){
+                shot(i,"trace",clean,i==1);
+                require(failure[0]==null && samples[0]==i,"missing native sample "+failure[0]);
+            }
+        }finally{disk.set(saver,worker);}
     }
 
     private void stockSeries() throws Exception {
@@ -330,7 +380,8 @@ public final class OpticsRun extends Sweep {
                 }
             } else if(test.equals("clean")) {
                 Object clean=config(0,false,true);
-                for(int i=1;i<=n;i++) shot(i,"clean",clean,i==1);
+                if("1".equals(args.getString("trace","0")))traceSeries(n,clean);
+                else for(int i=1;i<=n;i++) shot(i,"clean",clean,i==1);
             } else if(test.equals("lenses")||test.equals("effects")) {
                 int start=Integer.parseInt(args.getString("start","0"));
                 int limit=test.equals("lenses")?10:19;

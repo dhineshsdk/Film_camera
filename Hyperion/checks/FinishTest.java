@@ -19,6 +19,22 @@ public final class FinishTest {
       for(int k=0;k<rgba.length;k++)if((rgba[k]&255)!=(k%4==3?255:y))throw new AssertionError("neutral");
       last=y;
     }
+    for(long ns:new long[]{1000000,5000000,12000000,33000000}){
+      int prev=-1;
+      for(int x=0;x<256;x++){
+        Arrays.fill(rgba,(byte)x);
+        for(int p=3;p<rgba.length;p+=4)rgba[p]=-1;
+        byte[] original=rgba.clone(),other=rgba.clone();
+        ShadowFinish.finish(original,5,5,500,ns);
+        ShadowFinish.finish(other,5,5,500,ns,null,"kodak_portra_400_push_1");
+        if(!Arrays.equals(original,other))throw new AssertionError("stock isolation");
+        ShadowFinish.finish(rgba,5,5,500,ns,null,ShadowFinish.PORTRA_TAG);
+        int v=rgba[48]&255;
+        if(v<prev || (ns==1000000 && v!=x) || ((x==0 || x==80 || x==255) && v!=x)
+            || (ns==33000000 && x==218 && v!=194))throw new AssertionError("Portra curve "+x);
+        prev=v;
+      }
+    }
     if(DepthPacer.budgetMs(650,1,false)!=1040 || DepthPacer.budgetMs(650,2,false)!=1300
         || DepthPacer.budgetMs(2000,3,true)!=1800)throw new AssertionError("pacing");
     int[] ref=new int[240*320];

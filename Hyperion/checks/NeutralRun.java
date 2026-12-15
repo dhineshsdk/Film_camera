@@ -64,7 +64,10 @@ public final class NeutralRun extends Instrumentation {
         check(a.visible && a.view.getHolder().getSurface().isValid(),"finder not visible");
         check(t>0 && t<410 && a.getSystemService(PowerManager.class).getCurrentThermalStatus()<3,"thermal stop");
     }
-    private static CaptureRequest request(CameraDevice device,Surface surface,int template)throws Exception{
+    private Bundle args;
+    private int iso;
+    private long exposure;
+    private CaptureRequest request(CameraDevice device,Surface surface,int template)throws Exception{
         CaptureRequest.Builder b=device.createCaptureRequest(template);
         b.addTarget(surface);
         b.set(CaptureRequest.CONTROL_MODE,CaptureRequest.CONTROL_MODE_AUTO);
@@ -72,13 +75,19 @@ public final class NeutralRun extends Instrumentation {
         b.set(CaptureRequest.CONTROL_AWB_MODE,CaptureRequest.CONTROL_AWB_MODE_AUTO);
         b.set(CaptureRequest.FLASH_MODE,CaptureRequest.FLASH_MODE_OFF);
         b.set(CaptureRequest.CONTROL_EFFECT_MODE,CaptureRequest.CONTROL_EFFECT_MODE_OFF);
+        if(iso>0 && template==CameraDevice.TEMPLATE_STILL_CAPTURE){
+            b.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,exposure);
+            b.set(CaptureRequest.SENSOR_SENSITIVITY,iso);
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION,Math.max(33333333L,exposure));
+        }
         return b.build();
     }
     private static boolean settled(TotalCaptureResult r){
         return r!=null && Objects.equals(r.get(CaptureResult.CONTROL_AE_STATE),CaptureResult.CONTROL_AE_STATE_CONVERGED)
             && Objects.equals(r.get(CaptureResult.CONTROL_AWB_STATE),CaptureResult.CONTROL_AWB_STATE_CONVERGED);
     }
-    @Override public void onCreate(Bundle b){start();}
+    @Override public void onCreate(Bundle b){args=b;start();}
     @Override public void onStart(){
         HandlerThread thread=new HandlerThread("NeutralCamera");
         thread.start();
@@ -96,7 +105,18 @@ public final class NeutralRun extends Instrumentation {
                         CameraCharacteristics.LENS_FACING_BACK);}
                 catch(CameraAccessException e){return false;}
             }).findFirst().orElseThrow();
-            StreamConfigurationMap map=manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            CameraCharacteristics chars=manager.getCameraCharacteristics(id);
+            iso=Integer.parseInt(args.getString("iso","0"));
+            exposure=Long.parseLong(args.getString("ns","0"));
+            if(iso!=0 || exposure!=0){
+                check(iso>0 && exposure>0 && exposure<=250000000L,"need ISO and exposure in ns");
+                check(Arrays.stream(chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES))
+                        .anyMatch(cap->cap==CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+                    && chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE).contains(iso)
+                    && chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE).contains(exposure),
+                    "unsupported sensor controls");
+            }
+            StreamConfigurationMap map=chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size jpeg=select(map.getOutputSizes(ImageFormat.JPEG),12000000);
             Size preview=select(map.getOutputSizes(SurfaceHolder.class),1200000);
             long start=SystemClock.elapsedRealtime();
@@ -129,7 +149,7 @@ public final class NeutralRun extends Instrumentation {
                 check(latest.get()!=null,"no preview frames");
                 log.append("PREVIEW ").append(id).append(" ").append(preview).append(" ").append(jpeg)
                     .append(" firstResultMs=").append(SystemClock.elapsedRealtime()-start).append("\n");
-                File dir=new File(a.getExternalCacheDir(),"neutral");
+                File dir=new File(a.getExternalCacheDir(),iso>0?"matched":"neutral");
                 check(dir.mkdirs() || dir.isDirectory(),"no cache");
                 CaptureRequest shot=request(camera,reader.getSurface(),CameraDevice.TEMPLATE_STILL_CAPTURE);
                 for(int i=1;i<=3;i++){
@@ -155,6 +175,9 @@ public final class NeutralRun extends Instrumentation {
                         long delay=SystemClock.elapsedRealtime()-tap;
                         TotalCaptureResult r=result.get(3,TimeUnit.SECONDS);
                         check(Objects.equals(r.get(CaptureResult.SENSOR_TIMESTAMP),image.getTimestamp()),"JPEG/result mismatch");
+                        if(iso>0)check(Objects.equals(r.get(CaptureResult.SENSOR_SENSITIVITY),iso)
+                            && Math.abs(r.get(CaptureResult.SENSOR_EXPOSURE_TIME)-exposure)<=exposure/100,
+                            "device changed requested exposure");
                         ByteBuffer data=JpegPayload.primary(image.getPlanes()[0].getBuffer());
                         try(FileOutputStream out=new FileOutputStream(new File(dir,"frame"+i+".jpg"))){
                             while(data.hasRemaining())out.getChannel().write(data);

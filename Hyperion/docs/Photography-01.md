@@ -33,3 +33,32 @@ python checks/compare_cabinet.py
 ```
 
 Confirm COMPLETE before pulling. The comparison also expects three matching samsung1.jpg through samsung3.jpg and studio1.jpg through studio3.jpg in local/neutral. Its fixed image regions only apply to the reference framing. Change those regions for any other scene. Output photos, comparison HTML, device identifiers, signing keys, application binaries and raw logs stay local.
+
+## Exposure-matched follow-up
+
+Studio and Camera2 both reported ISO 400 and 42.275 ms for all three shots per series. Studio reported 1× zoom and unity film gain. Samsung Photo is an independent auto reference, at ISO 2000 and 10 ms. This test uses the same framing as the first comparison and resamples to 800 × 450 so the sparse master grid can be compared.
+
+| Stage | Dark wood | Blue wall |
+| --- | ---: | ---: |
+| Samsung Photo | 46.0 | 162.4 |
+| Matched Camera2 JPEG | 38.5 | 158.9 |
+| Portra master before correction | 41.0 | 217.6 |
+| Previous finished JPEG | 53.4 | 209.5 |
+| Portra master in updated run | 41.0 | 217.6 |
+| Updated finished JPEG | 48.0 | 194.3 |
+
+The large wall difference exists by native master output. It cannot be attributed to a specific RAW, white balance, color matrix or film operation from these samples. The Camera2 JPEG also has vendor processing. No global AE or AWB changes were made.
+
+The automatic low-light finish for the exact kodak_portra_400 tag now uses a smaller shadow lift and a stronger shoulder. It preserves the endpoints and approximates the same middle range on the finder. Existing behavior remains for other tags and for manual controls. The largest difference between the revised finder and JPEG across the three overlay-free patches was 3.7 luma levels or less. Other scenes, HDR display rendering and moving subjects remain unverified.
+
+### Capture protocol
+
+Use the same unlocked development phone and framing. The checks app needs temporary camera access for NeutralRun. Restore its previous permission state afterward. The Studio trace saves real photos. It adds sampling and IO before the save worker, so exclude trace runs from latency measurements.
+
+```powershell
+adb shell am instrument -w -e test clean -e count 3 -e trace 1 -e finder 1 studio.checks/.OpticsRun
+adb shell am instrument -w -e iso 400 -e ns 42275000 studio.checks/.NeutralRun
+python checks/trace_cabinet.py
+```
+
+Collect the inputs before running the Python command. Keep the previous and revised Studio outputs in local/trace and local/corrected respectively, and the manual Camera2 results in local/matched. In each directory store the matching instrumentation output as session.log. Use the filenames studio1.jpg through studio3.jpg for the corresponding DCIM photos. Pull master1.ppm through master3.ppm from the Studio external cache after each run. In the revised run also copy finder1.png through finder3.png as preview1.png through preview3.png. Pull frame1.jpg through frame3.jpg from the checks external cache under matched. The Samsung reference comes from local/neutral as above. Select ISO and ns using the MASTER values from the source run. The script rejects inconsistent exposures and unexpected master orientation.

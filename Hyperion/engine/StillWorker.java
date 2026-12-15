@@ -76,7 +76,10 @@ final class StillWorker extends AbstractExecutorService {
                         try{
                             if(finder!=null && iso>=320)earlier=finder.take(access(task,"pressTimeNs").getLong(job));
                         }catch(ReflectiveOperationException ignored){}
-                        int level=ShadowFinish.finish((byte[])rgba.get(job),width.getInt(job),height.getInt(job),iso,ns,earlier);
+                        String tag=null;
+                        try{tag=(String)access(task,"stockShortName").get(job);}
+                        catch(ReflectiveOperationException ignored){}
+                        int level=ShadowFinish.finish((byte[])rgba.get(job),width.getInt(job),height.getInt(job),iso,ns,earlier,tag);
                         Log.i("StudioStill","lift="+level+" iso="+iso+" gainmap="+(gain.get(job)!=null)
                                 +" temporal="+(earlier==null?-1:earlier.used)
                                 +" ms="+(SystemClock.elapsedRealtime()-start));

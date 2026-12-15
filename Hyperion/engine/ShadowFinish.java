@@ -3,6 +3,9 @@ package studio;
 /** Display-referred finish on the still worker. A rolling three-line window, no frame copy. */
 public final class ShadowFinish {
     private static final int[][] LIFT = new int[4][256];
+    private static final int[][] PORTRA = new int[4][256];
+    public static final String PORTRA_TAG="kodak_portra_400";
+    static int portraOverlay(int level){return (level*15<<24)|0x505050;}
     static {
         for(int level=1;level<=3;level++) for(int y=1;y<160;y++) {
             // A pinned black point and soft toe.
@@ -14,6 +17,12 @@ public final class ShadowFinish {
         for(int level=1;level<=3;level++)for(int y=161;y<255;y++){
             double s=Math.sin(Math.PI*(y-160)/95.0);
             LIFT[level][y]=-(int)Math.round(3.2*level*s*s);
+        }
+        // The catalog Portra master already opens the shadows. Preserve middle
+        // gray and fade the correction at both endpoints to retain black and white.
+        for(int level=1;level<=3;level++)for(int y=1;y<255;y++){
+            double taper=Math.min(1.0,Math.min(y/16.0,(255-y)/35.0));
+            PORTRA[level][y]=(int)Math.round((80-y)*level*15.0/255*taper);
         }
     }
 
@@ -36,12 +45,15 @@ public final class ShadowFinish {
         return finish(pixels,w,h,iso,ns,null);
     }
     public static int finish(byte[] pixels,int w,int h,int iso,long ns,TemporalColor history) {
+        return finish(pixels,w,h,iso,ns,history,null);
+    }
+    public static int finish(byte[] pixels,int w,int h,int iso,long ns,TemporalColor history,String tag) {
         if(pixels==null || w<3 || h<3 || w>20000 || h>20000 ||
                 pixels.length!=4L*w*h || iso<=0 || ns<=0)return 0;
         int level=strength(iso,ns);
         if(level==0)return 0;
         if(history!=null && !history.align(pixels,w,h))history=null;
-        int[] lut=LIFT[level];
+        int[] lut=PORTRA_TAG.equals(tag)?PORTRA[level]:LIFT[level];
         int[] above=new int[w],row=new int[w],below=new int[w];
         load(pixels,0,row);
         System.arraycopy(row,0,above,0,w);
@@ -64,7 +76,8 @@ public final class ShadowFinish {
                     }
                     continue;
                 }
-                int lift=Math.min(lut[y],255-Math.max(r,Math.max(g,b)));
+                int lift=lut[y]<0 ? Math.max(lut[y],-Math.min(r,Math.min(g,b)))
+                        : Math.min(lut[y],255-Math.max(r,Math.max(g,b)));
                 // Restrict filtering to smooth regions. Subtract the luma component
                 // of the chroma correction so grain texture and edge contrast survive.
                 if(x>0 && x+1<w && y<130 && level>=2) {
