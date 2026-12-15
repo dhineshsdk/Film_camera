@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:versionCode="820"
+    android:versionName="8.2-Studio-glass-all12"
+    android:compileSdkVersion="34"
+    android:compileSdkVersionCodename="14"
+    package="com.s24film.studio"
+    platformBuildVersionCode="34"
+    platformBuildVersionName="14">
+    <uses-sdk
+        android:minSdkVersion="34"
+        android:targetSdkVersion="34"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-feature android:name="android.hardware.camera"/>
+    <uses-feature android:name="android.hardware.camera.raw"/>
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:value="0x403000"/>
+    <queries>
+        <package android:name="com.sec.android.gallery3d"/>
+    </queries>
+    <application
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+        android:label="Magix Studio" android:name="studio.Studio"
+        android:icon="@*com.s24film.camera:mipmap/ic_launcher"
+        android:largeHeap="true">
+        <activity
+            android:name="com.s24film.camera.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            android:configChanges="screenSize|screenLayout|orientation|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="com.s24film.camera.LibraryActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"/>
+        <activity
+            android:name="com.s24film.camera.ClipActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"/>
+        <activity
+            android:name="com.s24film.camera.EditorActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"/>
+    </application>
+</manifest>
+

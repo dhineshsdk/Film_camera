@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.checks">
+<uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34"/>
+<application android:label="Studio checks"/>
+<instrumentation android:name="studio.checks.OpticsRun" android:targetPackage="com.s24film.studio"/>
+<instrumentation android:name="studio.checks.Sweep" android:targetPackage="com.s24film.studio"/>
+<instrumentation android:name="studio.checks.Chart" android:targetPackage="com.s24film.studio"/></manifest>

@@ -1,0 +1,20 @@
+# Magix photography development
+
+This folder contains the Studio 8.2 Java overrides, Android packaging tools and regression tests. The parent repository also contains an earlier Camera2/Vulkan codebase. Treat it as a separate implementation until native interfaces and image output have been compared. The Studio build does not compile those native sources.
+
+## Local build
+
+Use PowerShell 7 on Windows with Python 3, NumPy, JDK 21 and Android API 34. From this folder run `./build.ps1`. The build accepts -Sdk and -Jdk or uses the local tool cache in the repository root. The cached layout is .build_cache/android-14 for Android build tools, .build_cache/android-34/android.jar and .build_cache/jdk21*/bin for Java.
+
+The original Hyperion 7.0 APK must be supplied privately at local/Hyperion-7.0.apk. The SHA-256 pin is checked by package.py. Packaging preserves the native libraries and original DEX, adds Studio overrides and generates film assets. For an in-place update use the existing local/studio.keystore. Without it the script generates a new development key that cannot update existing installs signed by a different key.
+
+Run `./checks/offline.ps1` after building on the development PC. The full suite uses the cached layout above plus local/reference/WavefrontOpticsConfig.java, local/Film-audit.csv and private historical regression data in local/run and local/ui-v8-evidence. These checks do not capture photos. The separate Android instrumentation in checks can use the physical camera and save media.
+
+## Development order
+
+1. Establish a neutral camera baseline and compare exposure, color, focus, dynamic range, capture latency and preview accuracy with Samsung Photo.
+2. Measure low-light capture and motion before adding frame fusion and denoising.
+3. Calibrate film response and lens rendering against the neutral master.
+4. Optimize responsiveness and heat, then revisit the UI. Track latency and thermal regressions at every step. Video work is deferred.
+
+Keep local captures, device traces, APKs, signing material and generated files outside Git.

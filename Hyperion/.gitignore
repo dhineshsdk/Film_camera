@@ -1,0 +1,17 @@
+local/
+build/
+*.apk
+*.keystore
+*.idsig
+__pycache__/
+
+*.log
+*.bundle
+Film-audit.*
+*.heic
+*.webp
+*.wav
+*.m4a
+*.gcsv
+*.patch
+
