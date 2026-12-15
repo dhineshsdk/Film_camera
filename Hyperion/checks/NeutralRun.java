@@ -1,0 +1,185 @@
+package studio.checks;
+
+import android.app.*;
+import android.content.*;
+import android.graphics.ImageFormat;
+import android.hardware.camera2.*;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.*;
+import android.util.Size;
+import android.view.*;
+import android.widget.FrameLayout;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONObject;
+
+/** Isolated Camera2 JPEG reference. No Studio renderer or gallery publication. */
+public final class NeutralRun extends Instrumentation {
+    public static final class Finder extends Activity {
+        final CountDownLatch ready=new CountDownLatch(1);
+        SurfaceView view;
+        volatile boolean visible;
+        @Override public void onCreate(Bundle state){
+            super.onCreate(state);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            FrameLayout root=new FrameLayout(this);
+            view=new SurfaceView(this);
+            int w=getResources().getDisplayMetrics().widthPixels;
+            root.addView(view,new FrameLayout.LayoutParams(w,w*4/3,Gravity.CENTER));
+            setContentView(root);
+        }
+        void configure(Size size){
+            SurfaceHolder holder=view.getHolder();
+            holder.addCallback(new SurfaceHolder.Callback(){
+                public void surfaceCreated(SurfaceHolder h){}
+                public void surfaceChanged(SurfaceHolder h,int format,int w,int height){
+                    if(w==size.getWidth() && height==size.getHeight())ready.countDown();
+                }
+                public void surfaceDestroyed(SurfaceHolder h){visible=false;}
+            });
+            holder.setFixedSize(size.getWidth(),size.getHeight());
+        }
+        @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);visible=focus;}
+    }
+
+    private static Size select(Size[] sizes,long target){
+        return Arrays.stream(sizes).filter(s->s.getWidth()*3==s.getHeight()*4)
+            .min(Comparator.comparingLong(s->Math.abs((long)s.getWidth()*s.getHeight()-target)))
+            .orElseThrow(()->new IllegalStateException("4:3 output unavailable"));
+    }
+    private static void check(boolean ok,String why){
+        if(!ok)throw new IllegalStateException(why);
+    }
+    private static int temperature(Context c){
+        Intent b=c.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        return b==null?-1:b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,-1);
+    }
+    private static void guard(Finder a){
+        int t=temperature(a);
+        check(a.visible && a.view.getHolder().getSurface().isValid(),"finder not visible");
+        check(t>0 && t<410 && a.getSystemService(PowerManager.class).getCurrentThermalStatus()<3,"thermal stop");
+    }
+    private static CaptureRequest request(CameraDevice device,Surface surface,int template)throws Exception{
+        CaptureRequest.Builder b=device.createCaptureRequest(template);
+        b.addTarget(surface);
+        b.set(CaptureRequest.CONTROL_MODE,CaptureRequest.CONTROL_MODE_AUTO);
+        b.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_ON);
+        b.set(CaptureRequest.CONTROL_AWB_MODE,CaptureRequest.CONTROL_AWB_MODE_AUTO);
+        b.set(CaptureRequest.FLASH_MODE,CaptureRequest.FLASH_MODE_OFF);
+        b.set(CaptureRequest.CONTROL_EFFECT_MODE,CaptureRequest.CONTROL_EFFECT_MODE_OFF);
+        return b.build();
+    }
+    private static boolean settled(TotalCaptureResult r){
+        return r!=null && Objects.equals(r.get(CaptureResult.CONTROL_AE_STATE),CaptureResult.CONTROL_AE_STATE_CONVERGED)
+            && Objects.equals(r.get(CaptureResult.CONTROL_AWB_STATE),CaptureResult.CONTROL_AWB_STATE_CONVERGED);
+    }
+    @Override public void onCreate(Bundle b){start();}
+    @Override public void onStart(){
+        HandlerThread thread=new HandlerThread("NeutralCamera");
+        thread.start();
+        Handler handler=new Handler(thread.getLooper());
+        Finder a=null;
+        CameraDevice camera=null;
+        CameraCaptureSession session=null;
+        StringBuilder log=new StringBuilder();
+        boolean success=false;
+        try{
+            Context ctx=getTargetContext();
+            CameraManager manager=ctx.getSystemService(CameraManager.class);
+            String id=Arrays.stream(manager.getCameraIdList()).filter(key->{
+                try{return Objects.equals(manager.getCameraCharacteristics(key).get(CameraCharacteristics.LENS_FACING),
+                        CameraCharacteristics.LENS_FACING_BACK);}
+                catch(CameraAccessException e){return false;}
+            }).findFirst().orElseThrow();
+            StreamConfigurationMap map=manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size jpeg=select(map.getOutputSizes(ImageFormat.JPEG),12000000);
+            Size preview=select(map.getOutputSizes(SurfaceHolder.class),1200000);
+            long start=SystemClock.elapsedRealtime();
+            Finder finder=(Finder)startActivitySync(new Intent(ctx,Finder.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            a=finder;
+            runOnMainSync(()->finder.configure(preview));
+            check(a.ready.await(5,TimeUnit.SECONDS),"preview surface timeout");
+            CompletableFuture<CameraDevice> opened=new CompletableFuture<>();
+            manager.openCamera(id,new CameraDevice.StateCallback(){
+                public void onOpened(CameraDevice d){if(!opened.complete(d))d.close();}
+                public void onDisconnected(CameraDevice d){onError(d,-1);}
+                public void onError(CameraDevice d,int error){
+                    d.close();opened.completeExceptionally(new IOException("Camera error "+error));
+                }
+            },handler);
+            camera=opened.orTimeout(6,TimeUnit.SECONDS).get();
+            try(ImageReader reader=ImageReader.newInstance(jpeg.getWidth(),jpeg.getHeight(),ImageFormat.JPEG,2)){
+                CompletableFuture<CameraCaptureSession> configured=new CompletableFuture<>();
+                Surface surface=a.view.getHolder().getSurface();
+                camera.createCaptureSession(Arrays.asList(surface,reader.getSurface()),new CameraCaptureSession.StateCallback(){
+                    public void onConfigured(CameraCaptureSession s){if(!configured.complete(s))s.close();}
+                    public void onConfigureFailed(CameraCaptureSession s){s.close();configured.completeExceptionally(new IOException("Session failed"));}
+                },handler);
+                session=configured.orTimeout(6,TimeUnit.SECONDS).get();
+                AtomicReference<TotalCaptureResult> latest=new AtomicReference<>();
+                session.setRepeatingRequest(request(camera,surface,CameraDevice.TEMPLATE_PREVIEW),new CameraCaptureSession.CaptureCallback(){
+                    public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest q,TotalCaptureResult r){latest.set(r);}
+                },handler);
+                for(int i=0;i<120 && latest.get()==null;i++)Thread.sleep(50);
+                check(latest.get()!=null,"no preview frames");
+                log.append("PREVIEW ").append(id).append(" ").append(preview).append(" ").append(jpeg)
+                    .append(" firstResultMs=").append(SystemClock.elapsedRealtime()-start).append("\n");
+                File dir=new File(a.getExternalCacheDir(),"neutral");
+                check(dir.mkdirs() || dir.isDirectory(),"no cache");
+                CaptureRequest shot=request(camera,reader.getSurface(),CameraDevice.TEMPLATE_STILL_CAPTURE);
+                for(int i=1;i<=3;i++){
+                    Thread.sleep(900);
+                    for(int n=0;n<60 && !settled(latest.get());n++)Thread.sleep(50);
+                    guard(a);
+                    TotalCaptureResult before=latest.get();
+                    check(settled(before),"AE or AWB did not converge");
+                    CompletableFuture<TotalCaptureResult> result=new CompletableFuture<>();
+                    CompletableFuture<Image> photo=new CompletableFuture<>();
+                    reader.setOnImageAvailableListener(r->{
+                        Image image=r.acquireNextImage();
+                        if(image!=null && !photo.complete(image))image.close();
+                    },handler);
+                    long tap=SystemClock.elapsedRealtime();
+                    session.capture(shot,new CameraCaptureSession.CaptureCallback(){
+                        public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest q,TotalCaptureResult r){result.complete(r);}
+                        public void onCaptureFailed(CameraCaptureSession s,CaptureRequest q,CaptureFailure f){
+                            photo.completeExceptionally(new IOException("JPEG request failed"));
+                        }
+                    },handler);
+                    try(Image image=photo.get(8,TimeUnit.SECONDS)){
+                        long delay=SystemClock.elapsedRealtime()-tap;
+                        TotalCaptureResult r=result.get(3,TimeUnit.SECONDS);
+                        check(Objects.equals(r.get(CaptureResult.SENSOR_TIMESTAMP),image.getTimestamp()),"JPEG/result mismatch");
+                        ByteBuffer data=JpegPayload.primary(image.getPlanes()[0].getBuffer());
+                        try(FileOutputStream out=new FileOutputStream(new File(dir,"frame"+i+".jpg"))){
+                            while(data.hasRemaining())out.getChannel().write(data);
+                        }
+                        log.append("NEUTRAL ").append(new JSONObject().put("frame",i).put("camera",id)
+                            .put("previewISO",before.get(CaptureResult.SENSOR_SENSITIVITY))
+                            .put("previewNs",before.get(CaptureResult.SENSOR_EXPOSURE_TIME))
+                            .put("iso",r.get(CaptureResult.SENSOR_SENSITIVITY)).put("ns",r.get(CaptureResult.SENSOR_EXPOSURE_TIME))
+                            .put("af",r.get(CaptureResult.CONTROL_AF_STATE)).put("jpegReadyMs",delay)
+                            .put("batteryTenthsC",temperature(a))).append("\n");
+                    }
+                }
+                session.close();session=null;
+            }
+            success=true;
+        }catch(Exception e){log.append(android.util.Log.getStackTraceString(e));}
+        finally{
+            if(session!=null)session.close();
+            if(camera!=null)camera.close();
+            thread.quitSafely();
+            if(a!=null)runOnMainSync(a::finish);
+            Bundle out=new Bundle();
+            out.putString("stream",log+(success?"COMPLETE\n":"STOP\n"));
+            finish(success?RESULT_OK_CODE:0,out);
+        }
+    }
+    private static final int RESULT_OK_CODE=Activity.RESULT_OK;
+}

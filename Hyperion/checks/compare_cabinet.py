@@ -1,0 +1,52 @@
+"""Compare this fixed cabinet test scene locally. Crops are specific to this framing."""
+from pathlib import Path
+import numpy as np
+from PIL import Image, ImageOps
+
+root = Path(__file__).resolve().parents[1] / "local" / "neutral"
+names = {"samsung": "Samsung Photo", "frame": "Camera2 JPEG", "studio": "Studio · Portra 400"}
+wood = np.s_[940:1260, 150:620]
+wall = np.s_[410:1130, 1980:2170]
+cards = []
+rows = []
+for tag, title in names.items():
+    values = []
+    fluctuations = []
+    previous = None
+    for i in range(1, 4):
+        path = root / f"{tag}{i}.jpg"
+        with Image.open(path) as im:
+            exif = im.getexif().get_ifd(34665)
+            crop = ImageOps.fit(ImageOps.exif_transpose(im), (4000, 2252))
+        if i == 2:
+            crop.thumbnail((1200, 676))
+            crop.save(root / f"{tag}.png")
+            cards.append(f'<article><h2>{title}</h2><a href="{path.name}"><img src="{tag}.png" alt="{title}"></a></article>')
+            with Image.open(path) as im:
+                crop = ImageOps.fit(ImageOps.exif_transpose(im), (4000, 2252))
+        rgb = np.asarray(crop, dtype=np.float32)
+        y = rgb @ np.array([.2126, .7152, .0722], dtype=np.float32)
+        values.append([y[wood].mean(), y[wall].mean(), (y >= 250).mean()*100])
+        c = rgb[wood][:,:,0] - rgb[wood][:,:,2]
+        if previous is not None:
+            fluctuations.append(np.std(c-previous)/np.sqrt(2))
+        previous = c
+        print(tag, i, exif.get(34855), exif.get(33434))
+    means = [*np.mean(values, axis=0), np.mean(fluctuations)]
+    print(title, np.round(means, 2))
+    rows.append(f"<tr><td>{title}</td>"+"".join(f"<td>{x:.2f}</td>" for x in means)+"</tr>")
+
+html = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Magix photography baseline</title><style>
+body{background:#171819;color:#f3f1e9;font:16px/1.6 system-ui;max-width:1280px;margin:5vw auto;padding:0 3vw}
+h1{font:normal clamp(32px,4vw,56px) Georgia}h2{font-size:17px;color:#e7be76}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:18px}
+img{width:100%}section{overflow:auto}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #444;padding:10px;text-align:right}td:first-child,th:first-child{text-align:left}
+p{max-width:80ch;color:#c9c9c6}</style>
+<h1>Indoor light at 1×</h1>
+<p>Open a photo for the full-resolution original. The middle frame of each series is shown in a common center crop. Camera2 uses the phone’s JPEG processing without Studio effects.</p>
+<main>"""+"".join(cards)+"""</main>
+<section><table><tr><th>Three-shot mean</th><th>Wood</th><th>Blue wall</th><th>Near white (%)</th><th>Color fluctuation</th></tr>"""+"".join(rows)+"""</table></section>
+<p>Wood and wall are average SDR luma from 0 to 255. Near white counts luma at least 250. Color fluctuation is the standard deviation of the change in red minus blue on the wood, divided by √2 and averaged over consecutive pairs. Grain, small shifts and processing can all change this estimate.</p>
+<p>Each photo is center cropped to 4000 × 2252. These fixed regions are valid for this cabinet scene only. The readings do not measure HDR display output or establish behavior in other lighting.</p>"""
+(root / "comparison.html").write_text(html, encoding="utf8")

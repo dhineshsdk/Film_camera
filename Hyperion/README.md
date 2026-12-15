@@ -18,3 +18,5 @@ Run `./checks/offline.ps1` after building on the development PC. The full suite 
 4. Optimize responsiveness and heat, then revisit the UI. Track latency and thermal regressions at every step. Video work is deferred.
 
 Keep local captures, device traces, APKs, signing material and generated files outside Git.
+
+[Read the neutral capture audit and reproduction steps](docs/Photography-01.md).
