@@ -34,8 +34,11 @@ public final class NeutralTone {
     }
 
     public static void apply(byte[] data,int w,int h){
+        apply(data,w,h,false);
+    }
+    public static void apply(byte[] data,int w,int h,boolean detail){
         int end=w*h;
-        byte[] prev=new byte[w],row=new byte[w];
+        byte[] prev=new byte[w],row=new byte[w],older=new byte[w];
         for(int y=0;y<h;y++){
             int base=y*w;
             System.arraycopy(data,base,row,0,w);
@@ -44,12 +47,19 @@ public final class NeutralTone {
                 if(y>0 && y<h-1 && x>0 && x<w-1){
                     int edge=4*v-(row[x-1]&255)-(row[x+1]&255)-(prev[x]&255)-(data[base+w+x]&255);
                     // Restrict sharpening to moderate edges. Preserve smooth surfaces.
-                    if(Math.abs(edge)>14 && Math.abs(edge)<110)
+                    if(detail && x>=2 && x<w-2 && y>=2 && y<h-2){
+                        int wide=4*v-(row[x-2]&255)-(row[x+2]&255)-(older[x]&255)-(data[base+2*w+x]&255);
+                        // Boost coherent, low-contrast contours. Cap overshoot on strong edges.
+                        if(Math.abs(wide)>20 && Math.abs(wide)<175 && edge*wide>0){
+                            int gain=Math.min(12,(Math.abs(wide)+Math.abs(edge))/9);
+                            out=Math.max(0,Math.min(255,out+(wide>0?gain:-gain)));
+                        }
+                    }else if(Math.abs(edge)>14 && Math.abs(edge)<110)
                         out=Math.max(0,Math.min(255,out+Math.round(edge/10f)));
                 }
                 data[base+x]=(byte)out;
             }
-            byte[] tmp=prev;prev=row;row=tmp;
+            byte[] tmp=older;older=prev;prev=row;row=tmp;
         }
         for(int y=0;y<h/2;y++){
             int base=end+y*w;

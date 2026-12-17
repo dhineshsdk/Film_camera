@@ -10,7 +10,7 @@ try {
     python -X utf8 checks/test_baseline.py
     & "$jdk/javac.exe" --release 17 -cp $android -d build/offline local/reference/WavefrontOpticsConfig.java checks/OpticsOffline.java engine/OpticsGate.java engine/PreviewBudget.java editor/FilmResponse.java checks/EngineTest.java checks/OpticsGateTest.java
     & "$jdk/java.exe" -cp build/offline OpticsOffline
-    & "$jdk/javac.exe" --release 17 -cp $android -d build/offline engine/DepthPacer.java engine/TemporalColor.java engine/ShadowFinish.java checks/FinishTest.java engine/JpegPayload.java checks/JpegPayloadTest.java engine/NeutralTone.java checks/NeutralToneTest.java
+    & "$jdk/javac.exe" --release 17 -cp $android -d build/offline engine/DepthPacer.java engine/TemporalColor.java engine/ShadowFinish.java checks/FinishTest.java engine/JpegPayload.java checks/JpegPayloadTest.java engine/StillFusion.java engine/NeutralTone.java checks/NeutralToneTest.java
     & "$jdk/java.exe" -cp build/offline studio.checks.JpegPayloadTest
     & "$jdk/java.exe" -cp build/offline studio.checks.NeutralToneTest
     & "$jdk/java.exe" -cp "build/offline;$android" com.s24film.camera.FinishTest

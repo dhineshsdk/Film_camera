@@ -102,3 +102,17 @@ Samsung exposed for 10 ms and Studio for about 30 ms. Balanced requests about �
 Tap metering produced ISO 853 on wood and 514 on the wall. A shutter press during focus waits up to 350 ms from the focus tap. Immediate Back saved and returned to Film. Six stock captures completed with battery temperature rising from 35.4 to 36.7 °C and Android thermal status 0 at both ends. Sustained heat remains untested.
 
 Run python checks/compare_cabinet.py --balanced with local/day17 containing samsung, before, standard and balanced JPEGs numbered 1 through 3 per prefix. Keep images and reports local.
+
+### Studio 8.2.3 Fusion
+
+Three rear 1× shots per mode on the same indoor cabinet. Run python checks/compare_cabinet.py --fusion with samsung, balanced and fusion files numbered 1–3 in local/fusion. The phone saved 4000 × 3000 Studio JPEGs and 4000 × 2252 Samsung JPEGs. Compare center crops only.
+
+| Mode | Wood | Wall | Color fluctuation | Curtain edge contrast | Median press to sensor | Median press to publication |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Samsung Photo | 45.93 | 162.63 | 0.91 | 10.72 | — | — |
+| Balanced | 47.39 | 163.52 | 1.35 | 7.51 | 140 ms | 437 ms |
+| Fusion | 47.08 | 163.01 | 1.03 | 8.90 | 134 ms | 608 ms |
+
+Fusion captured three YUV frames spanning 66 ms. About 90% of blocks passed the motion check before pixel filtering. The merge skips high-contrast luma blocks and limits edge enhancement to 12 levels in the image interior. Android thermal status moderate or higher or heap limits below 192 MiB select a single frame. Missing follow-up frames also fall back to the reference after a bounded wait.
+
+Color fluctuation includes small camera shifts. Edge contrast measures horizontal luma differences and responds to noise and sharpening as well as texture. Samsung used 10 ms exposures versus 30 ms in Studio. The merge rejects differences without spatial registration. Test hand shake, moving subjects and extended use before considering a default change.

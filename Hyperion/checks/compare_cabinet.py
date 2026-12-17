@@ -7,10 +7,14 @@ from PIL import Image, ImageOps
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--neutral", action="store_true", help="Compare integrated Neutral with Samsung Photo")
 parser.add_argument("--balanced", action="store_true", help="Compare both Neutral modes against the previous build and Samsung")
+parser.add_argument("--fusion", action="store_true", help="Compare single-frame and burst capture with Samsung")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1] / "local" / ("neutral821" if args.neutral else "neutral")
 names = {"samsung": "Samsung Photo"}
-if args.balanced:
+if args.fusion:
+    root = root.parent / "fusion"
+    names.update({"balanced": "Studio · Balanced", "fusion": "Studio · Fusion"})
+elif args.balanced:
     root = root.parent / "day17"
     names.update({"balanced": "Studio 8.2.2 · Balanced", "standard": "Studio 8.2.2 · Standard", "before": "Studio 8.2.1 · Neutral"})
 elif args.neutral:
@@ -33,9 +37,15 @@ for tag, title in names.items():
         if i == 2:
             crop.resize((1200, 676), Image.Resampling.LANCZOS).save(root / f"{tag}.png")
             cards.append(f'<article><h2>{title}</h2><a href="{path.name}"><img src="{tag}.png" alt="{title}"></a></article>')
+            if args.fusion:
+                for label, box in [("Curtain", (2480,690,2780,950)), ("Wood", (190,1000,490,1170))]:
+                    crop.crop(box).save(root / f"{tag}{label}.png")
+                    cards[-1] = cards[-1].replace("</article>", f'<p>{label} · 300 px crop</p><img src="{tag}{label}.png" alt="{label}"></article>')
         rgb = np.asarray(crop, dtype=np.float32)
         y = rgb @ np.array([.2126, .7152, .0722], dtype=np.float32)
         values.append([y[wood].mean(), y[wall].mean(), (y >= 250).mean()*100])
+        if args.fusion:
+            values[-1].append(np.diff(y[500:1350,2380:3000],axis=1).std())
         c = rgb[wood][:,:,0] - rgb[wood][:,:,2]
         if previous is not None:
             fluctuations.append(np.std(c-previous)/np.sqrt(2))
@@ -58,4 +68,8 @@ p{max-width:80ch;color:#c9c9c6}</style>
 <section><table><tr><th>Three-shot mean</th><th>Wood</th><th>Blue wall</th><th>Near white (%)</th><th>Color fluctuation</th></tr>"""+"".join(rows)+"""</table></section>
 <p>Wood and wall are average SDR luma from 0 to 255. Near white counts luma at least 250. Color fluctuation is the standard deviation of the change in red minus blue on the wood, divided by √2 and averaged over consecutive pairs. Grain, small shifts and processing can all change this estimate.</p>
 <p>Each photo is center cropped to 4000 × 2252. These fixed regions are valid for this cabinet scene only. The readings do not measure HDR display output or establish behavior in other lighting.</p>"""
+if args.fusion:
+    html = html.replace("<th>Color fluctuation", "<th>Edge contrast</th><th>Color fluctuation")
+    html = html.replace("Standard uses camera JPEG processing.", "Fusion blends three frames in stable areas.")
+    html += "<p>Edge contrast measures the standard deviation of horizontal luma differences on the curtain. Noise and sharpening can also raise this value. Small camera shifts change which threads appear in a crop.</p>"
 (root / "comparison.html").write_text(html, encoding="utf8")

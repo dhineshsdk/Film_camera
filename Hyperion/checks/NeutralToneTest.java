@@ -3,6 +3,7 @@ package studio.checks;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import studio.capture.NeutralTone;
+import studio.capture.StillFusion;
 
 public class NeutralToneTest {
     static void check(boolean condition){if(!condition)throw new AssertionError();}
@@ -25,6 +26,20 @@ public class NeutralToneTest {
         n[74]=106;n[75]=125;
         NeutralTone.apply(n,8,8);
         check(n[24]==NeutralTone.tone(100) && n[74]==103 && n[75]==125);
-        System.out.println("Neutral tone, stride and chroma tests passed");
+        byte[] a=new byte[16*8*3/2];
+        Arrays.fill(a,(byte)100);
+        byte[] b=a.clone(),c=a.clone();
+        b[0]=106;c[0]=103;
+        b[128]=104;c[128]=105;
+        b[10]=50;b[11]=105;c[11]=104;
+        b[136]=104;c[136]=105;
+        check(StillFusion.merge(a,b,c,16,8)==50);
+        check(a[0]==103 && a[128]==103 && a[10]==100 && a[11]==100 && a[136]==100);
+        Arrays.fill(a,(byte)90);
+        for(int i=0;i<8;i++)Arrays.fill(a,16*i+8,16*i+16,(byte)115);
+        NeutralTone.apply(a,16,8,true);
+        check(a[67]==NeutralTone.tone(90) && a[71]<NeutralTone.tone(90));
+        check((a[72]&255)>NeutralTone.tone(115) && (a[72]&255)<=NeutralTone.tone(115)+12);
+        System.out.println("Neutral tone, stride, motion rejection, detail and chroma tests passed");
     }
 }

@@ -12,16 +12,36 @@ import java.io.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import studio.capture.NeutralTone;
+import studio.capture.StillFusion;
+import java.util.concurrent.*;
 
 final class BalancedJpeg {
-    static void write(ContentResolver resolver, Uri uri, Image image, TotalCaptureResult result, int angle) throws IOException {
+    static byte[] pack(Image image){
         int w=image.getWidth(), h=image.getHeight();
         byte[] nv=new byte[w*h*3/2];
         for(int i=0;i<3;i++){
             Image.Plane p=image.getPlanes()[i];
             NeutralTone.pack(nv,w,h,i,p.getBuffer(),p.getRowStride(),p.getPixelStride());
         }
-        NeutralTone.apply(nv,w,h);
+        return nv;
+    }
+    static void write(ContentResolver resolver, Uri uri, Image image, TotalCaptureResult result, int angle,
+                      BlockingQueue<Image> extras) throws IOException,InterruptedException {
+        int w=image.getWidth(),h=image.getHeight();
+        byte[] nv=pack(image);
+        boolean detail=false;
+        if(extras!=null){
+            try(Image b=extras.poll(750,TimeUnit.MILLISECONDS);
+                Image c=b==null?null:extras.poll(750,TimeUnit.MILLISECONDS)){
+                if(c!=null && b.getTimestamp()>image.getTimestamp() && c.getTimestamp()>b.getTimestamp()
+                        && c.getTimestamp()-image.getTimestamp()<500000000L){
+                    int stable=StillFusion.merge(nv,pack(b),pack(c),w,h);
+                    detail=stable>=50;
+                    android.util.Log.i("StudioNeutral","stablePct="+stable+" spanMs="+(c.getTimestamp()-image.getTimestamp())/1000000);
+                }else android.util.Log.w("StudioNeutral","Burst unavailable, using reference");
+            }
+        }
+        NeutralTone.apply(nv,w,h,detail);
         try(OutputStream out=Objects.requireNonNull(resolver.openOutputStream(uri,"w"))){
             if(!new YuvImage(nv,ImageFormat.NV21,w,h,null).compressToJpeg(new Rect(0,0,w,h),96,out))
                 throw new IOException("JPEG encoding failed");
