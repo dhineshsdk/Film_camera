@@ -116,3 +116,21 @@ Three rear 1× shots per mode on the same indoor cabinet. Run python checks/comp
 Fusion captured three YUV frames spanning 66 ms. About 90% of blocks passed the motion check before pixel filtering. The merge skips high-contrast luma blocks and limits edge enhancement to 12 levels in the image interior. Android thermal status moderate or higher or heap limits below 192 MiB select a single frame. Missing follow-up frames also fall back to the reference after a bounded wait.
 
 Color fluctuation includes small camera shifts. Edge contrast measures horizontal luma differences and responds to noise and sharpening as well as texture. Samsung used 10 ms exposures versus 30 ms in Studio. The merge rejects differences without spatial registration. Test hand shake, moving subjects and extended use before considering a default change.
+
+### Studio 8.2.4 Fusion
+
+Fusion searches up to 24 pixels along each axis using distributed textured samples. It applies integer translation only when matching error drops by more than 20% and residual error is low. The motion gate runs after registration. Unmatched edges keep the reference. Moderate texture keeps 75% reference weight, and the coherent edge adjustment is capped at nine luma levels. Save workers reuse three activity-scoped buffers and parallelize packing, merge and tone processing. JPEG quality remains 96.
+
+Galaxy S24+ rear 1× fixed scene, three shots per mode. Framing differs from the prior session. Compare within this table only.
+
+| Mode | Wood | Wall | Color fluctuation | Edge contrast | Median press to sensor | Median press to publication |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Samsung | 48.10 | 166.93 | 1.06 | 10.91 | — | — |
+| 8.2.3 | 50.05 | 166.10 | 0.89 | 11.33 | 149 ms | 788 ms |
+| 8.2.4 | 50.52 | 166.53 | 0.97 | 11.12 | 140 ms | 631 ms |
+
+The first new save took 777 ms. Device temperature, task startup and CPU scheduling varied. The edge score includes sharpening and noise. The crops still show smoother fabric than Samsung. The synthetic ridge test retains 14 of 16 levels when neighbors retain only eight.
+
+The final handheld trio saved in 557, 538 and 544 ms. Between 73% and 79% of blocks passed the motion gate. No nonzero whole-frame shift was accepted, so the live run does not demonstrate a correction. A local replay of a handheld frame with added noise recovered known translations up to 23 pixels horizontally with 0.0005 radian simulated rotation. At 0.001 radians the estimator declined the tested nonzero shifts. Local rotation, rolling shutter and subpixel motion remain limitations. Android reported light thermal pressure during testing.
+
+Run python checks/compare_cabinet.py --align using local/align with samsung, previous, aligned, nativehand and hand JPEGs numbered 1 through 3 per prefix. Handheld views are excluded from the measurements.

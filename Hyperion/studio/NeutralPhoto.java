@@ -41,6 +41,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     private TextView style;
     private View previewLift;
     private Shot pending;
+    private final BalancedJpeg encoder=new BalancedJpeg();
     private static final class Shot {
         final long tap=SystemClock.elapsedRealtimeNanos();
         final CompletableFuture<TotalCaptureResult> result=new CompletableFuture<>();
@@ -465,7 +466,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 TotalCaptureResult r=shot.result.get(2,TimeUnit.SECONDS);
                 if(!Objects.equals(r.get(CaptureResult.SENSOR_TIMESTAMP),image.getTimestamp()))
                     throw new IOException("Image timestamp mismatch");
-                BalancedJpeg.write(resolver,uri,image,r,shot.angle,shot.burst?shot.extras:null);
+                encoder.write(resolver,uri,image,r,shot.angle,shot.burst?shot.extras:null);
             }else try(ParcelFileDescriptor fd=Objects.requireNonNull(resolver.openFileDescriptor(uri,"w"));
                      FileOutputStream out=new FileOutputStream(fd.getFileDescriptor())){
                 ByteBuffer jpegData=JpegPayload.primary(image.getPlanes()[0].getBuffer());

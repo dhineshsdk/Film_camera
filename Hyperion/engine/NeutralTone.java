@@ -37,9 +37,23 @@ public final class NeutralTone {
         apply(data,w,h,false);
     }
     public static void apply(byte[] data,int w,int h,boolean detail){
-        int end=w*h;
+        luma(data,data,w,h,detail,0,h);
+        chroma(data,data,w,h);
+    }
+    public static void render(byte[] data,byte[] out,int w,int h,boolean detail){
+        if(data==out)throw new IllegalArgumentException("Separate output required");
+        int mid=h/2;
+        var top=java.util.concurrent.CompletableFuture.runAsync(()->luma(data,out,w,h,detail,0,mid));
+        var color=java.util.concurrent.CompletableFuture.runAsync(()->chroma(data,out,w,h));
+        luma(data,out,w,h,detail,mid,h);
+        top.join();
+        color.join();
+    }
+    private static void luma(byte[] data,byte[] outData,int w,int h,boolean detail,int first,int limit){
         byte[] prev=new byte[w],row=new byte[w],older=new byte[w];
-        for(int y=0;y<h;y++){
+        if(first>=1)System.arraycopy(data,(first-1)*w,prev,0,w);
+        if(first>=2)System.arraycopy(data,(first-2)*w,older,0,w);
+        for(int y=first;y<limit;y++){
             int base=y*w;
             System.arraycopy(data,base,row,0,w);
             for(int x=0;x<w;x++){
@@ -51,16 +65,21 @@ public final class NeutralTone {
                         int wide=4*v-(row[x-2]&255)-(row[x+2]&255)-(older[x]&255)-(data[base+2*w+x]&255);
                         // Boost coherent, low-contrast contours. Cap overshoot on strong edges.
                         if(Math.abs(wide)>20 && Math.abs(wide)<175 && edge*wide>0){
-                            int gain=Math.min(12,(Math.abs(wide)+Math.abs(edge))/9);
+                            int gain=Math.min(9,(Math.abs(wide)+Math.abs(edge))/8);
                             out=Math.max(0,Math.min(255,out+(wide>0?gain:-gain)));
                         }
                     }else if(Math.abs(edge)>14 && Math.abs(edge)<110)
                         out=Math.max(0,Math.min(255,out+Math.round(edge/10f)));
                 }
-                data[base+x]=(byte)out;
+                outData[base+x]=(byte)out;
             }
             byte[] tmp=older;older=prev;prev=row;row=tmp;
         }
+        }
+    private static void chroma(byte[] data,byte[] outData,int w,int h){
+        int end=w*h;
+        byte[] prev=new byte[w],row=new byte[w];
+        if(data!=outData)System.arraycopy(data,end,outData,end,end/2);
         for(int y=0;y<h/2;y++){
             int base=end+y*w;
             System.arraycopy(data,base,row,0,w);
@@ -68,7 +87,7 @@ public final class NeutralTone {
                 int v=row[x]&255;
                 int l=row[x-2]&255,r=row[x+2]&255,u=prev[x]&255,d=data[base+w+x]&255;
                 if(Math.abs(v-l)<7 && Math.abs(v-r)<7 && Math.abs(v-u)<7 && Math.abs(v-d)<7)
-                    data[base+x]=(byte)((l+r+u+d+4*v+4)>>3);
+                    outData[base+x]=(byte)((l+r+u+d+4*v+4)>>3);
             }
             byte[] tmp=prev;prev=row;row=tmp;
         }

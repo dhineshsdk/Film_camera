@@ -40,6 +40,33 @@ public class NeutralToneTest {
         NeutralTone.apply(a,16,8,true);
         check(a[67]==NeutralTone.tone(90) && a[71]<NeutralTone.tone(90));
         check((a[72]&255)>NeutralTone.tone(115) && (a[72]&255)<=NeutralTone.tone(115)+12);
-        System.out.println("Neutral tone, stride, motion rejection, detail and chroma tests passed");
+        int w=258,h=194;
+        byte[] src=new byte[w*h*3/2];
+        new java.util.Random(823).nextBytes(src);
+        for(int[] d:new int[][]{{0,0},{-24,24},{23,-17},{-1,3},{6,-8}}){
+            byte[] shifted=new byte[src.length];
+            for(int row=0;row<h;row++)for(int x=0;x<w;x++){
+                int i=x+d[0],j=row+d[1];
+                if(i>=0 && i<w && j>=0 && j<h)shifted[j*w+i]=src[row*w+x];
+            }
+            check(Arrays.equals(d,StillFusion.shift(src,shifted,w,h)));
+            check(StillFusion.merge(src.clone(),shifted,shifted,w,h)>65);
+        }
+        check(Arrays.equals(new int[]{0,0},StillFusion.shift(new byte[src.length],src,w,h)));
+        // Preserve low-contrast texture when two neighbors soften a ridge.
+        byte[] ridge=new byte[96];
+        Arrays.fill(ridge,(byte)100);
+        ridge[27]=116;
+        byte[] soft=ridge.clone();
+        soft[27]=108;
+        check(StillFusion.merge(ridge,soft,soft,8,8)==100);
+        check(ridge[27]==114 && ridge[26]==100);
+        for(boolean detail:new boolean[]{true,false}){
+            byte[] serial=src.clone(),parallel=new byte[src.length];
+            NeutralTone.apply(serial,w,h,detail);
+            NeutralTone.render(src,parallel,w,h,detail);
+            check(Arrays.equals(serial,parallel));
+        }
+        System.out.println("Alignment, parallel output, stride, motion rejection, detail and chroma tests passed");
     }
 }

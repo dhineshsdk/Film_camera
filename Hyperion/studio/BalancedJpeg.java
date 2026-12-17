@@ -16,36 +16,54 @@ import studio.capture.StillFusion;
 import java.util.concurrent.*;
 
 final class BalancedJpeg {
-    static byte[] pack(Image image){
+    // Owned by one activity's serial save worker. Each pack task owns its slot.
+    private final byte[][] scratch=new byte[3][];
+    private byte[] pack(Image image,int slot){
         int w=image.getWidth(), h=image.getHeight();
-        byte[] nv=new byte[w*h*3/2];
+        int size=w*h*3/2;
+        if(scratch[slot]==null || scratch[slot].length!=size)scratch[slot]=new byte[size];
+        byte[] nv=scratch[slot];
         for(int i=0;i<3;i++){
             Image.Plane p=image.getPlanes()[i];
             NeutralTone.pack(nv,w,h,i,p.getBuffer(),p.getRowStride(),p.getPixelStride());
         }
         return nv;
     }
-    static void write(ContentResolver resolver, Uri uri, Image image, TotalCaptureResult result, int angle,
+    void write(ContentResolver resolver, Uri uri, Image image, TotalCaptureResult result, int angle,
                       BlockingQueue<Image> extras) throws IOException,InterruptedException {
         int w=image.getWidth(),h=image.getHeight();
-        byte[] nv=pack(image);
+        long start=android.os.SystemClock.elapsedRealtime();
+        byte[] nv=pack(image,0);
+        byte[] spare=null;
         boolean detail=false;
         if(extras!=null){
             try(Image b=extras.poll(750,TimeUnit.MILLISECONDS);
                 Image c=b==null?null:extras.poll(750,TimeUnit.MILLISECONDS)){
                 if(c!=null && b.getTimestamp()>image.getTimestamp() && c.getTimestamp()>b.getTimestamp()
                         && c.getTimestamp()-image.getTimestamp()<500000000L){
-                    int stable=StillFusion.merge(nv,pack(b),pack(c),w,h);
+                    byte[] ref=nv;
+                    var second=CompletableFuture.supplyAsync(()->pack(b,1));
+                    byte[] last;
+                    try{last=pack(c,2);}finally{second.join();}
+                    spare=second.join();
+                    int[] s=StillFusion.shift(ref,spare,w,h),t=StillFusion.shift(ref,last,w,h);
+                    int stable=StillFusion.merge(ref,spare,last,w,h,s,t);
                     detail=stable>=50;
-                    android.util.Log.i("StudioNeutral","stablePct="+stable+" spanMs="+(c.getTimestamp()-image.getTimestamp())/1000000);
+                    android.util.Log.i("StudioNeutral","shift="+Arrays.toString(s)+Arrays.toString(t)+" stablePct="+stable+" spanMs="+(c.getTimestamp()-image.getTimestamp())/1000000);
                 }else android.util.Log.w("StudioNeutral","Burst unavailable, using reference");
             }
         }
-        NeutralTone.apply(nv,w,h,detail);
+        long merged=android.os.SystemClock.elapsedRealtime();
+        if(spare!=null){
+            NeutralTone.render(nv,spare,w,h,detail);
+            nv=spare;
+        }else NeutralTone.apply(nv,w,h,detail);
+        long rendered=android.os.SystemClock.elapsedRealtime();
         try(OutputStream out=Objects.requireNonNull(resolver.openOutputStream(uri,"w"))){
             if(!new YuvImage(nv,ImageFormat.NV21,w,h,null).compressToJpeg(new Rect(0,0,w,h),96,out))
                 throw new IOException("JPEG encoding failed");
         }
+        long encoded=android.os.SystemClock.elapsedRealtime();
         try(ParcelFileDescriptor fd=Objects.requireNonNull(resolver.openFileDescriptor(uri,"rw"))){
             ExifInterface ex=new ExifInterface(fd.getFileDescriptor());
             ex.setAttribute(ExifInterface.TAG_ORIENTATION,switch(angle){case 90->"6";case 180->"3";case 270->"8";default->"1";});
@@ -61,5 +79,7 @@ final class BalancedJpeg {
             if(aperture!=null)ex.setAttribute(ExifInterface.TAG_F_NUMBER,aperture.toString());
             ex.saveAttributes();
         }
+        android.util.Log.i("StudioNeutral","mergeMs="+(merged-start)+" toneMs="+(rendered-merged)+
+                " encodeMs="+(encoded-rendered)+" exifMs="+(android.os.SystemClock.elapsedRealtime()-encoded));
     }
 }

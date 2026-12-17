@@ -8,10 +8,14 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--neutral", action="store_true", help="Compare integrated Neutral with Samsung Photo")
 parser.add_argument("--balanced", action="store_true", help="Compare both Neutral modes against the previous build and Samsung")
 parser.add_argument("--fusion", action="store_true", help="Compare single-frame and burst capture with Samsung")
+parser.add_argument("--align", action="store_true", help="Compare the two Fusion builds with Samsung")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1] / "local" / ("neutral821" if args.neutral else "neutral")
 names = {"samsung": "Samsung Photo"}
-if args.fusion:
+if args.align:
+    root = root.parent / "align"
+    names.update({"previous": "Fusion · 8.2.3", "aligned": "Fusion · 8.2.4"})
+elif args.fusion:
     root = root.parent / "fusion"
     names.update({"balanced": "Studio · Balanced", "fusion": "Studio · Fusion"})
 elif args.balanced:
@@ -23,6 +27,8 @@ else:
     names.update({"frame": "Camera2 JPEG", "studio": "Studio · Portra 400"})
 wood = np.s_[940:1260, 150:620]
 wall = np.s_[410:1130, 1980:2170]
+if args.align:
+    wall = np.s_[410:1130, 1960:2140]
 cards = []
 rows = []
 for tag, title in names.items():
@@ -37,14 +43,14 @@ for tag, title in names.items():
         if i == 2:
             crop.resize((1200, 676), Image.Resampling.LANCZOS).save(root / f"{tag}.png")
             cards.append(f'<article><h2>{title}</h2><a href="{path.name}"><img src="{tag}.png" alt="{title}"></a></article>')
-            if args.fusion:
+            if args.fusion or args.align:
                 for label, box in [("Curtain", (2480,690,2780,950)), ("Wood", (190,1000,490,1170))]:
                     crop.crop(box).save(root / f"{tag}{label}.png")
                     cards[-1] = cards[-1].replace("</article>", f'<p>{label} · 300 px crop</p><img src="{tag}{label}.png" alt="{label}"></article>')
         rgb = np.asarray(crop, dtype=np.float32)
         y = rgb @ np.array([.2126, .7152, .0722], dtype=np.float32)
         values.append([y[wood].mean(), y[wall].mean(), (y >= 250).mean()*100])
-        if args.fusion:
+        if args.fusion or args.align:
             values[-1].append(np.diff(y[500:1350,2380:3000],axis=1).std())
         c = rgb[wood][:,:,0] - rgb[wood][:,:,2]
         if previous is not None:
@@ -68,8 +74,17 @@ p{max-width:80ch;color:#c9c9c6}</style>
 <section><table><tr><th>Three-shot mean</th><th>Wood</th><th>Blue wall</th><th>Near white (%)</th><th>Color fluctuation</th></tr>"""+"".join(rows)+"""</table></section>
 <p>Wood and wall are average SDR luma from 0 to 255. Near white counts luma at least 250. Color fluctuation is the standard deviation of the change in red minus blue on the wood, divided by √2 and averaged over consecutive pairs. Grain, small shifts and processing can all change this estimate.</p>
 <p>Each photo is center cropped to 4000 × 2252. These fixed regions are valid for this cabinet scene only. The readings do not measure HDR display output or establish behavior in other lighting.</p>"""
-if args.fusion:
+if args.fusion or args.align:
     html = html.replace("<th>Color fluctuation", "<th>Edge contrast</th><th>Color fluctuation")
     html = html.replace("Standard uses camera JPEG processing.", "Fusion blends three frames in stable areas.")
     html += "<p>Edge contrast measures the standard deviation of horizontal luma differences on the curtain. Noise and sharpening can also raise this value. Small camera shifts change which threads appear in a crop.</p>"
+if args.align:
+    html = html.replace("Balanced adjusts a single YUV frame before JPEG encoding.", "8.2.4 estimates horizontal and vertical shifts before merging.")
+    html += "<h2>Handheld at 1×</h2><p>These series were taken separately with different framing. They are excluded from the fixed-scene measurements above. Select any frame to inspect the original.</p><main>"
+    for tag, label in [("nativehand", "Samsung Photo"), ("hand", "Fusion · 8.2.4")]:
+        with Image.open(root / f"{tag}2.jpg") as im:
+            ImageOps.fit(ImageOps.exif_transpose(im), (1200,676)).save(root / f"{tag}.png")
+        links = " · ".join(f'<a style="color:#e7be76" href="{tag}{i}.jpg">Frame {i}</a>' for i in range(1,4))
+        html += f'<article><h2>{label}</h2><img src="{tag}.png" alt="{label}">{links}</article>'
+    html += "</main>"
 (root / "comparison.html").write_text(html, encoding="utf8")
