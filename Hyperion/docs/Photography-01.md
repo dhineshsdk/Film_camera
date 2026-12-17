@@ -152,3 +152,20 @@ Fusion now filters shadow chroma across eight neighboring samples where color ch
 The film reference moved from 0.0857 to 0.0673. Portra exposure changed from 1/19 to 1/30 s between builds. The resulting photo is darker, and the change in exposure and film grain affects both fluctuation and edge contrast. The intermediate run measured wood 47.88 and wall 192.67, indicating sensitivity to initial conditions. Fusion showed similar fluctuation to Samsung and slightly slower publication than 8.2.4. Samsung used 10 ms at ISO 2000 and Fusion used 30 ms at ISO 540. Results are specific to this scene.
 
 On the final S24+ build, the dark and bright meter fault tests recovered to RAW targets 0.055 and 0.0673. In a 130-second mixed test with five Fusion photos, battery telemetry went from 39.7 to 39.4 °C with Android thermal status 1 throughout. The app battery broadcast lagged behind shell telemetry, so Android thermal status remains an independent fallback. The phone requested 15 fps at idle and restored 15–30 fps on interaction. Three wake-up shots measured 343, 294 and 340 ms to the first sensor timestamp, compared with 140 and 151 ms for the next two active shots. All five saved. This is a short run with USB connected. Sustained thermal behavior, other stocks, daylight and moving subjects still require separate checks.
+
+### Studio 8.2.6 HDR and texture
+
+Neutral HDR is optional on manual-sensor devices with the existing Fusion stream. The first three YUV exposures feed the normal motion-gated merge. The fourth requests a quarter of the preview integration time. A timestamp check and the recorded ISO-time ratio validate the short frame. If reliable, the pipeline matches brightness percentiles for registration, retains reference color and uses short-exposure luminance in highlights. Disagreement reduces the weight. Low confidence or missing short data keeps the base photo. The result is a tone-mapped SDR JPEG. No display gain map is generated.
+
+Run python checks/compare_cabinet.py --hdr with local/hdr826 containing three numbered JPEGs per prefix (samsung, old, fusion, hdr). The comparison uses the same wood and wall patches and a crop of the bright curtain. Exclude the initial thermally limited series that produced two single-frame captures.
+
+| Three-shot means | Wood | Wall | Near white | Wood luma variation | Color variation | Edge contrast | Median press to sensor | Median publication |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Samsung Photo | 46.75 | 167.23 | 0.07% | 6.70 | 1.20 | 11.42 | — | — |
+| Fusion 8.2.5 | 48.81 | 167.38 | 0.21% | 1.66 | 0.84 | 11.38 | 140 ms | 577 ms |
+| Fusion 8.2.6 | 49.60 | 168.01 | 0.22% | 1.47 | 1.16 | 10.60 | 128 ms | 552 ms |
+| HDR 8.2.6 | 49.80 | 168.34 | 0.01% | 1.49 | 1.04 | 10.51 | 142 ms | 608 ms |
+
+All three HDR shots recorded 30.006 ms and 7.501 ms exposures at roughly ISO 515. Samsung used 10 ms at ISO 1600. Near-white counts reflect tone mapping and clipping. Luma variation includes movement and texture. Fusion reduced shadow luma variation but color variation rose and edge contrast fell. The short exposure preserves differences in the synthetic saturation test. The curtain crops show darker highlights, with some fine texture still appearing smoother than Samsung. Test moving subjects and daylight separately.
+
+At light thermal pressure, the S24+ now requests 24 fps while idle and resumes 15–30 fps on interaction. Higher pressure retains the lower idle range and single-frame fallback. Three separate HDR wake-ups measured 195, 188 and 174 ms to first exposure and 760, 644 and 616 ms to publication. The earlier 8.2.5 Fusion wake-up median was 340 ms at 15 fps. These are different capture modes and short tests. Battery temperature sampled before each new wake-up was 39.5, 39.5 and 39.6 °C. During initial baseline testing the phone reached 40.8 °C and the single-frame fallback engaged.

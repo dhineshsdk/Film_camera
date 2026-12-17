@@ -29,13 +29,14 @@ final class BalancedJpeg {
         }
         return nv;
     }
-    void write(ContentResolver resolver, Uri uri, Image image, TotalCaptureResult result, int angle,
-                      BlockingQueue<Image> extras) throws IOException,InterruptedException {
+    int write(ContentResolver resolver, Uri uri, Image image, TotalCaptureResult result, int angle,
+                      BlockingQueue<Image> extras,CompletableFuture<TotalCaptureResult> shortResult) throws IOException,InterruptedException {
         int w=image.getWidth(),h=image.getHeight();
         long start=android.os.SystemClock.elapsedRealtime();
         byte[] nv=pack(image,0);
         byte[] spare=null;
         boolean detail=false;
+        int recovered=0;
         if(extras!=null){
             try(Image b=extras.poll(750,TimeUnit.MILLISECONDS);
                 Image c=b==null?null:extras.poll(750,TimeUnit.MILLISECONDS)){
@@ -51,6 +52,23 @@ final class BalancedJpeg {
                     detail=stable>=50;
                     android.util.Log.i("StudioNeutral","shift="+Arrays.toString(s)+Arrays.toString(t)+" stablePct="+stable+" spanMs="+(c.getTimestamp()-image.getTimestamp())/1000000);
                 }else android.util.Log.w("StudioNeutral","Burst unavailable, using reference");
+            }
+        }
+        if(shortResult!=null && spare!=null){
+            try(Image dark=extras.poll(650,TimeUnit.MILLISECONDS)){
+                TotalCaptureResult meta=dark==null?null:shortResult.get(500,TimeUnit.MILLISECONDS);
+                if(meta!=null && Objects.equals(meta.get(CaptureResult.SENSOR_TIMESTAMP),dark.getTimestamp())
+                        && dark.getTimestamp()>image.getTimestamp() && dark.getTimestamp()-image.getTimestamp()<500000000L){
+                    double base=exposure(result),low=exposure(meta);
+                    if(detail && low>0 && base>=low*1.5 && base<=low*10){
+                        // The previous merge is finished. Reuse the last plane allocation.
+                        recovered=studio.capture.HighlightFusion.recover(nv,pack(dark,2),spare,w,h);
+                    }
+                    android.util.Log.i("StudioNeutral","HDR baseNs="+result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                            +" shortNs="+meta.get(CaptureResult.SENSOR_EXPOSURE_TIME)+" ratio="+base/low+" pixels="+recovered);
+                }
+            }catch(ExecutionException | TimeoutException e){
+                android.util.Log.w("StudioNeutral","No short exposure metadata",e);
             }
         }
         long merged=android.os.SystemClock.elapsedRealtime();
@@ -81,5 +99,11 @@ final class BalancedJpeg {
         }
         android.util.Log.i("StudioNeutral","mergeMs="+(merged-start)+" toneMs="+(rendered-merged)+
                 " encodeMs="+(encoded-rendered)+" exifMs="+(android.os.SystemClock.elapsedRealtime()-encoded));
+        return recovered;
+    }
+    private static double exposure(TotalCaptureResult r){
+        Integer iso=r.get(CaptureResult.SENSOR_SENSITIVITY);
+        Long ns=r.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+        return iso==null || ns==null?0:(double)iso*ns;
     }
 }

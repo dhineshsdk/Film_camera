@@ -10,10 +10,14 @@ parser.add_argument("--balanced", action="store_true", help="Compare both Neutra
 parser.add_argument("--fusion", action="store_true", help="Compare single-frame and burst capture with Samsung")
 parser.add_argument("--align", action="store_true", help="Compare the two Fusion builds with Samsung")
 parser.add_argument("--unified", action="store_true", help="Compare both auto photo paths before and after tuning")
+parser.add_argument("--hdr", action="store_true", help="Compare bracketed and normal exposures")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1] / "local" / ("neutral821" if args.neutral else "neutral")
 names = {"samsung": "Samsung Photo"}
-if args.unified:
+if args.hdr:
+    root = root.parent / "hdr826"
+    names.update({"old":"Fusion · 8.2.5","fusion":"Fusion · 8.2.6","hdr":"HDR · 8.2.6"})
+elif args.unified:
     root = root.parent / "unified"
     names.update({"old":"Fusion · 8.2.4","new":"Fusion · 8.2.5","porold":"Portra 400 · 8.2.4","pornew":"Portra 400 · 8.2.5"})
 elif args.align:
@@ -39,6 +43,7 @@ for tag, title in names.items():
     values = []
     fluctuations = []
     previous = None
+    lumas = []
     for i in range(1, 4):
         path = root / f"{tag}{i}.jpg"
         with Image.open(path) as im:
@@ -47,21 +52,28 @@ for tag, title in names.items():
         if i == 2:
             crop.resize((1200, 676), Image.Resampling.LANCZOS).save(root / f"{tag}.png")
             cards.append(f'<article><h2>{title}</h2><a href="{path.name}"><img src="{tag}.png" alt="{title}"></a></article>')
-            if args.fusion or args.align or args.unified:
-                for label, box in [("Curtain", (2480,690,2780,950)), ("Wood", (190,1000,490,1170))]:
+            if args.fusion or args.align or args.unified or args.hdr:
+                boxes = [("Curtain", (2480,690,2780,950)), ("Wood", (190,1000,490,1170))]
+                if args.hdr:
+                    boxes.insert(0, ("Highlights", (3350,100,3650,350)))
+                for label, box in boxes:
                     crop.crop(box).save(root / f"{tag}{label}.png")
                     cards[-1] = cards[-1].replace("</article>", f'<p>{label} · 300 px crop</p><img src="{tag}{label}.png" alt="{label}"></article>')
         rgb = np.asarray(crop, dtype=np.float32)
         y = rgb @ np.array([.2126, .7152, .0722], dtype=np.float32)
         values.append([y[wood].mean(), y[wall].mean(), (y >= 250).mean()*100])
-        if args.fusion or args.align or args.unified:
+        if args.fusion or args.align or args.unified or args.hdr:
             values[-1].append(np.diff(y[500:1350,2380:3000],axis=1).std())
+        if args.hdr:
+            lumas.append(y[1000:1170,190:490].copy())
         c = rgb[wood][:,:,0] - rgb[wood][:,:,2]
         if previous is not None:
             fluctuations.append(np.std(c-previous)/np.sqrt(2))
         previous = c
         print(tag, i, exif.get(34855), exif.get(33434))
     means = [*np.mean(values, axis=0), np.mean(fluctuations)]
+    if args.hdr:
+        means.append(np.std(np.diff(lumas,axis=0))/np.sqrt(2))
     print(title, np.round(means, 2))
     rows.append(f"<tr><td>{title}</td>"+"".join(f"<td>{x:.2f}</td>" for x in means)+"</tr>")
 
@@ -78,7 +90,7 @@ p{max-width:80ch;color:#c9c9c6}</style>
 <section><table><tr><th>Three-shot mean</th><th>Wood</th><th>Blue wall</th><th>Near white (%)</th><th>Color fluctuation</th></tr>"""+"".join(rows)+"""</table></section>
 <p>Wood and wall are average SDR luma from 0 to 255. Near white counts luma at least 250. Color fluctuation is the standard deviation of the change in red minus blue on the wood, divided by √2 and averaged over consecutive pairs. Grain, small shifts and processing can all change this estimate.</p>
 <p>Each photo is center cropped to 4000 × 2252. These fixed regions are valid for this cabinet scene only. The readings do not measure HDR display output or establish behavior in other lighting.</p>"""
-if args.fusion or args.align or args.unified:
+if args.fusion or args.align or args.unified or args.hdr:
     html = html.replace("<th>Color fluctuation", "<th>Edge contrast</th><th>Color fluctuation")
     html = html.replace("Standard uses camera JPEG processing.", "Fusion blends three frames in stable areas.")
     html += "<p>Edge contrast measures the standard deviation of horizontal luma differences on the curtain. Noise and sharpening can also raise this value. Small camera shifts change which threads appear in a crop.</p>"
@@ -93,4 +105,8 @@ if args.align:
     html += "</main>"
 if args.unified:
     html = html.replace("Balanced adjusts a single YUV frame before JPEG encoding.", "Portra uses a separate film rendering curve. The wood and wall readings describe this scene only. Grain contributes to color variation.")
+if args.hdr:
+    html = html.replace("<th>Color fluctuation</th>","<th>Color fluctuation</th><th>Luma fluctuation</th>")
+    html = html.replace("Balanced adjusts a single YUV frame before JPEG encoding.", "HDR adds a shorter exposure to recover bright detail in the SDR JPEG. A lower near-white count alone cannot prove recovered detail.")
+    html += "<p>Luma fluctuation measures frame differences on the wood crop divided by √2. Movement and texture also contribute. The highlight crop comes from a bright section of the right curtain.</p>"
 (root / "comparison.html").write_text(html, encoding="utf8")

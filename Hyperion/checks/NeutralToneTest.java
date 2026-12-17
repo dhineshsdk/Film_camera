@@ -86,6 +86,19 @@ public class NeutralToneTest {
         soft[27]=108;
         check(StillFusion.merge(ridge,soft,soft,8,8)==100);
         check(ridge[27]==114 && ridge[26]==100);
+        // Alternating brightness above base saturation should become distinguishable.
+        byte[] white=new byte[96],shorter=new byte[96],work=new byte[96];
+        Arrays.fill(white,(byte)255);
+        for(int i=0;i<64;i++)shorter[i]=(byte)(i%2==0?150:210);
+        check(studio.capture.HighlightFusion.recover(white,shorter,work,8,8)==64);
+        check((white[0]&255)<(white[1]&255) && white[64]==(byte)255);
+        Arrays.fill(white,(byte)90);
+        check(studio.capture.HighlightFusion.recover(white,shorter,work,8,8)==0);
+        check(white[0]==90);
+        Arrays.fill(white,(byte)50);
+        white[27]=55;
+        NeutralTone.adaptive(white,work,8,8,true,500,30000000L);
+        check((work[27]&255)<NeutralTone.tone(55) && (work[27]&255)>NeutralTone.tone(50));
         for(boolean detail:new boolean[]{true,false}){
             byte[] serial=src.clone(),parallel=new byte[src.length];
             NeutralTone.apply(serial,w,h,detail);

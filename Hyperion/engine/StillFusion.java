@@ -70,7 +70,7 @@ public final class StillFusion {
             if(hi-lo<36)for(int j=y;j<bottom;j++)for(int k=j*w+x;k<j*w+right;k++){
                 int v=a[k]&255,u=b[k+db]&255,tv=c[k+dc]&255;
                 if(Math.abs(v-u)<=10 && Math.abs(v-tv)<=10)
-                    a[k]=(byte)(hi-lo<14?(v+u+tv+1)/3:(6*v+u+tv+4)/8);
+                    a[k]=(byte)(hi-lo<11?(v+u+tv+1)/3:(6*v+u+tv+4)/8);
             }
             for(int j=h+y/2;j<h+bottom/2;j++)for(int k=j*w+x;k<j*w+right;k++){
                 int v=a[k]&255,u=b[k+cb]&255,tv=c[k+cc]&255;

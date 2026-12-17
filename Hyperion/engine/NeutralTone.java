@@ -75,8 +75,14 @@ public final class NeutralTone {
                     if(detail && x>=2 && x<w-2 && y>=2 && y<h-2){
                         int wide=4*v-(row[x-2]&255)-(row[x+2]&255)-(older[x]&255)-(data[base+2*w+x]&255);
                         // Boost coherent, low-contrast contours. Cap overshoot on strong edges.
-                        if(Math.abs(wide)>20 && Math.abs(wide)<175 && edge*wide>0){
-                            int gain=Math.min(9,(Math.abs(wide)+Math.abs(edge))/8);
+                        int spread=Math.max(Math.abs((row[x-1]&255)-(row[x+1]&255)),
+                                            Math.abs((prev[x]&255)-(data[base+w+x]&255)));
+                        if(light>=2 && v<110 && spread<=5 && Math.abs(edge)<=24 && Math.abs(wide)<=22){
+                            // Attenuate isolated luma noise without smoothing across contours.
+                            out-=Math.round(edge/10f);
+                            out=Math.max(0,out);
+                        }else if(spread>=5 && Math.abs(wide)>18 && Math.abs(wide)<175 && edge*wide>0){
+                            int gain=Math.min(7,(Math.abs(wide)+Math.abs(edge))/9);
                             out=Math.max(0,Math.min(255,out+(wide>0?gain:-gain)));
                         }
                     }else if(Math.abs(edge)>14 && Math.abs(edge)<110)
