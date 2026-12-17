@@ -1,6 +1,7 @@
 package studio;
 
 import android.os.Handler;
+import studio.capture.PhotoPolicy;
 import android.util.Log;
 import java.lang.reflect.Field;
 import java.util.HashMap;
@@ -11,7 +12,7 @@ final class ExposureRecovery {
   private volatile boolean pending, disabled;
   private long nextCheck;
   private Object lastSession;
-  private int consecutive;
+  private int consecutive,highSamples;
   private boolean recoveringDark;
 
   private Field field(Object camera, String name) throws ReflectiveOperationException {
@@ -44,7 +45,7 @@ final class ExposureRecovery {
         try {
           Object session = field(camera,"captureSession").get(camera);
           if (session != lastSession) {
-            lastSession = session;
+            lastSession = session;highSamples=0;
             consecutive = 0;
           }
           if (session == null || adapter.getIntField("cameraMode",-1) != 0
@@ -58,7 +59,7 @@ final class ExposureRecovery {
               || field(camera,"videoHold").getBoolean(camera)
               || field(camera,"videoMode").getBoolean(camera)
               || field(camera,"stackActive").getBoolean(camera)) {
-            consecutive = 0;
+            consecutive = highSamples = 0;
             return;
           }
           Field reference = field(camera,"aeTargetRawMean");
@@ -72,9 +73,25 @@ final class ExposureRecovery {
             dark=shadow>=18;
           }
           if (!dark && !clipped(target,zones)) {
+            int iso=field(camera,"resultIso").getInt(camera);
+            long ns=field(camera,"resultExposureNs").getLong(camera);
+            int level=PhotoPolicy.light(iso,ns);
+            float ceiling=PhotoPolicy.filmCeiling(level,iso);
+            // Only trim an elevated automatic anchor once the meter has settled.
+            // The film engine retains control of ISO, integration time and the film curve.
+            if(level>=2 && iso<1600 && target>ceiling+.003f && target<=.090f
+                    && zones!=null && zones.length>=26 && zones[25]>=0
+                    && System.nanoTime()-field(camera,"lastRawArrivalNs").getLong(camera)<500000000L){
+                if(++highSamples>=4){
+                    reference.setFloat(camera,ceiling);
+                    Log.i("StudioMeter","Auto target "+target+" -> "+ceiling+" iso="+iso);
+                    highSamples=0;
+                }
+            }else highSamples=0;
             consecutive = 0;
             return;
           }
+          highSamples=0;
           if (recoveringDark!=dark) { recoveringDark=dark; consecutive=0; }
           if (++consecutive >= (dark?5:3)) {
             // Re-anchor only the abnormal reference, never force shutter speed or ISO.

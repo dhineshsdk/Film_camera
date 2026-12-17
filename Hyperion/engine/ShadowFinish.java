@@ -38,8 +38,7 @@ public final class ShadowFinish {
         }
     }
     static int strength(int iso,long ns){
-        double evProduct=iso*(ns*1e-9);
-        return evProduct>=8?3:evProduct>=4?2:evProduct>=1.5?1:0;
+        return studio.capture.PhotoPolicy.light(iso,ns);
     }
     public static int finish(byte[] pixels,int w,int h,int iso,long ns) {
         return finish(pixels,w,h,iso,ns,null);
@@ -57,7 +56,8 @@ public final class ShadowFinish {
         int[] above=new int[w],row=new int[w],below=new int[w];
         load(pixels,0,row);
         System.arraycopy(row,0,above,0,w);
-        int threshold=iso>=800?24:16;
+        int noise=studio.capture.PhotoPolicy.noise(iso,level);
+        int threshold=noise==2?24:noise==1?18:12;
         for(int j=0;j<h;j++){
             int[] prior=history==null?null:history.line(j,w,h);
             if(j+1<h)load(pixels,(j+1)*w*4,below);
@@ -89,7 +89,7 @@ public final class ShadowFinish {
                         int db=(a&255)+(d&255)+(l&255)+(q&255)-4*b;
                         int dy=(dr*54+dg*183+db*19+128)>>8;
                         if(Math.max(Math.abs(dr-dy),Math.max(Math.abs(dg-dy),Math.abs(db-dy)))<72){
-                            int yy=dy*((y<64 && iso>=400)?2:1);
+                            int yy=dy*((y<64 && noise>0)?2:1);
                             int aa=above[x-1],ab=above[x+1],ba=below[x-1],bb=below[x+1];
                             if(Math.abs((aa>>>24)-y)<threshold && Math.abs((ab>>>24)-y)<threshold
                                     && Math.abs((ba>>>24)-y)<threshold && Math.abs((bb>>>24)-y)<threshold){
@@ -98,7 +98,9 @@ public final class ShadowFinish {
                                 int z=db+(aa&255)+(ab&255)+(ba&255)+(bb&255)-4*b;
                                 int k=(u*54+v*183+z*19+128)>>8;
                                 if(Math.max(Math.abs(u-k),Math.max(Math.abs(v-k),Math.abs(z-k)))<112) {
-                                    dr+=u;dg+=v;db+=z;dy+=k;
+                                    // Eight-neighbor color average on smooth shadows. Keep luminance separate.
+                                    if(noise>0 && y<100){dr=2*u;dg=2*v;db=2*z;dy=2*k;}
+                                    else {dr+=u;dg+=v;db+=z;dy+=k;}
                                 } else {dr*=3;dg*=3;db*=3;dy*=3;}
                             } else {dr*=3;dg*=3;db*=3;dy*=3;}
                             r+=(dr-dy+yy+8)>>4;

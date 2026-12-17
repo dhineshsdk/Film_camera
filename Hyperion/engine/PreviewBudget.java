@@ -5,7 +5,7 @@ final class PreviewBudget {
     private static final int[] BURST = {3,2,1,1};
     private static final long[] SCOPE_MS = {240,320,500,750};
     private static final long[] DEPTH_MS = {66,140,260,450};
-    private static final long[] IDLE_MS = {12000,7000,4500,3000};
+    private static final long[] IDLE_MS = {9000,5000,3000,2000};
     private int stage;
     private long coolingSince = -1;
     private long lastForecast = -1;

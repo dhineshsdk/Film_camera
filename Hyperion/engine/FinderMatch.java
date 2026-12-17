@@ -92,7 +92,7 @@ final class FinderMatch implements Runnable {
         // Approximate the toe and shoulder together, without a per-frame GPU readback.
         int color=portraTone?ShadowFinish.portraOverlay(level):(level*9<<24)|0x919191;
         if(veil.getColor()!=color)veil.setColor(color);
-        main.postDelayed(this,level==0?400:240);
+        main.postDelayed(this,level==0?500:300);
     }
     // The renderer centers the 3:4 finder in a full-height SurfaceView. Its
     // Vulkan buffer can be smaller than the view, so crop in buffer coordinates.

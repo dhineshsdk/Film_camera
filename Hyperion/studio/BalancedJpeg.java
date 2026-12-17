@@ -54,10 +54,10 @@ final class BalancedJpeg {
             }
         }
         long merged=android.os.SystemClock.elapsedRealtime();
-        if(spare!=null){
-            NeutralTone.render(nv,spare,w,h,detail);
-            nv=spare;
-        }else NeutralTone.apply(nv,w,h,detail);
+        NeutralTone.adaptive(nv,spare,w,h,detail,
+                Objects.requireNonNullElse(result.get(CaptureResult.SENSOR_SENSITIVITY),400),
+                Objects.requireNonNullElse(result.get(CaptureResult.SENSOR_EXPOSURE_TIME),30000000L));
+        if(spare!=null)nv=spare;
         long rendered=android.os.SystemClock.elapsedRealtime();
         try(OutputStream out=Objects.requireNonNull(resolver.openOutputStream(uri,"w"))){
             if(!new YuvImage(nv,ImageFormat.NV21,w,h,null).compressToJpeg(new Rect(0,0,w,h),96,out))

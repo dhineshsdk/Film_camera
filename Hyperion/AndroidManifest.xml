@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="824"
-    android:versionName="8.2.4-Studio-neutral"
+    android:versionCode="825"
+    android:versionName="8.2.5-Studio-neutral"
     android:compileSdkVersion="34"
     android:compileSdkVersionCodename="14"
     package="com.s24film.studio"

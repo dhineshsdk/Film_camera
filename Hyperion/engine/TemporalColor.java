@@ -10,6 +10,7 @@ public final class TemporalColor {
     final float zoom;
     private int orientation;
     private int[] row;
+    private int lastBase=-1;
     public int used;
     public TemporalColor(int[] p,long stamp,Object session,int stock,int lens,float zoom){
         this.pixels=p;this.stamp=stamp;this.session=session;this.stock=stock;this.lens=lens;this.zoom=zoom;
@@ -39,7 +40,7 @@ public final class TemporalColor {
             if(sum<best){second=best;best=sum;orientation=k;}else second=sum;
         }
         if(best>225*15 || second-best<225*4)return false;
-        row=new int[w];
+        row=new int[w];lastBase=-1;
         // Smooth the small reference once. Replicate no out-of-frame samples.
         int[] source=pixels.clone();
         for(int j=W;j<pixels.length-W;j++)if(j%W>0 && j%W<W-1){
@@ -53,6 +54,9 @@ public final class TemporalColor {
         return true;
     }
     int[] line(int j,int w,int h){
+        int base=index(0,j,w,h,orientation);
+        if(base==lastBase)return row;
+        lastBase=base;
         for(int x=0;x<w;x++)row[x]=pixels[index(x,j,w,h,orientation)];
         return row;
     }

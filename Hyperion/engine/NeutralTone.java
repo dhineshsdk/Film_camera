@@ -37,19 +37,29 @@ public final class NeutralTone {
         apply(data,w,h,false);
     }
     public static void apply(byte[] data,int w,int h,boolean detail){
-        luma(data,data,w,h,detail,0,h);
-        chroma(data,data,w,h);
+        luma(data,data,w,h,detail,0,h,3);
+        chroma(data,data,w,h,1);
     }
     public static void render(byte[] data,byte[] out,int w,int h,boolean detail){
+        render(data,out,w,h,detail,3,1);
+    }
+    public static void adaptive(byte[] data,byte[] out,int w,int h,boolean detail,int iso,long ns){
+        int light=PhotoPolicy.light(iso,ns),noise=PhotoPolicy.noise(iso,light);
+        if(out==null){
+            luma(data,data,w,h,false,0,h,light);
+            chroma(data,data,w,h,noise);
+        }else render(data,out,w,h,detail,light,noise);
+    }
+    private static void render(byte[] data,byte[] out,int w,int h,boolean detail,int light,int noise){
         if(data==out)throw new IllegalArgumentException("Separate output required");
         int mid=h/2;
-        var top=java.util.concurrent.CompletableFuture.runAsync(()->luma(data,out,w,h,detail,0,mid));
-        var color=java.util.concurrent.CompletableFuture.runAsync(()->chroma(data,out,w,h));
-        luma(data,out,w,h,detail,mid,h);
+        var top=java.util.concurrent.CompletableFuture.runAsync(()->luma(data,out,w,h,detail,0,mid,light));
+        var color=java.util.concurrent.CompletableFuture.runAsync(()->chroma(data,out,w,h,noise));
+        luma(data,out,w,h,detail,mid,h,light);
         top.join();
         color.join();
     }
-    private static void luma(byte[] data,byte[] outData,int w,int h,boolean detail,int first,int limit){
+    private static void luma(byte[] data,byte[] outData,int w,int h,boolean detail,int first,int limit,int light){
         byte[] prev=new byte[w],row=new byte[w],older=new byte[w];
         if(first>=1)System.arraycopy(data,(first-1)*w,prev,0,w);
         if(first>=2)System.arraycopy(data,(first-2)*w,older,0,w);
@@ -58,6 +68,7 @@ public final class NeutralTone {
             System.arraycopy(data,base,row,0,w);
             for(int x=0;x<w;x++){
                 int v=row[x]&255, out=tone(v);
+                if(light<3)out=v+((out-v)*(light+1)+2>>2);
                 if(y>0 && y<h-1 && x>0 && x<w-1){
                     int edge=4*v-(row[x-1]&255)-(row[x+1]&255)-(prev[x]&255)-(data[base+w+x]&255);
                     // Restrict sharpening to moderate edges. Preserve smooth surfaces.
@@ -75,19 +86,33 @@ public final class NeutralTone {
             }
             byte[] tmp=older;older=prev;prev=row;row=tmp;
         }
-        }
-    private static void chroma(byte[] data,byte[] outData,int w,int h){
+    }
+    private static void chroma(byte[] data,byte[] outData,int w,int h,int noise){
         int end=w*h;
         byte[] prev=new byte[w],row=new byte[w];
         if(data!=outData)System.arraycopy(data,end,outData,end,end/2);
+        if(noise==0)return;
+        int limit=noise==2?10:8;
         for(int y=0;y<h/2;y++){
             int base=end+y*w;
             System.arraycopy(data,base,row,0,w);
             if(y>0 && y<h/2-1)for(int x=2;x<w-2;x++){
                 int v=row[x]&255;
                 int l=row[x-2]&255,r=row[x+2]&255,u=prev[x]&255,d=data[base+w+x]&255;
-                if(Math.abs(v-l)<7 && Math.abs(v-r)<7 && Math.abs(v-u)<7 && Math.abs(v-d)<7)
-                    outData[base+x]=(byte)((l+r+u+d+4*v+4)>>3);
+                if(Math.abs(v-l)<limit && Math.abs(v-r)<limit && Math.abs(v-u)<limit && Math.abs(v-d)<limit){
+                    int sum=l+r+u+d;
+                    // The spare buffer leaves the original Y plane intact during Fusion.
+                    // Widen only in shadows and reject diagonal color boundaries.
+                    if(data!=outData && (data[2*y*w+(x&~1)]&255)<100){
+                        int a=prev[x-2]&255,b=prev[x+2]&255;
+                        int c=data[base+w+x-2]&255,e=data[base+w+x+2]&255;
+                        if(Math.abs(v-a)<limit && Math.abs(v-b)<limit && Math.abs(v-c)<limit && Math.abs(v-e)<limit){
+                            outData[base+x]=(byte)((sum+a+b+c+e+2*v+5)/10);
+                            continue;
+                        }
+                    }
+                    outData[base+x]=(byte)(noise==2?(sum+2*v+3)/6:((sum+4*v+4)>>3));
+                }
             }
             byte[] tmp=prev;prev=row;row=tmp;
         }

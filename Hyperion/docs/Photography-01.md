@@ -134,3 +134,21 @@ The first new save took 777 ms. Device temperature, task startup and CPU schedul
 The final handheld trio saved in 557, 538 and 544 ms. Between 73% and 79% of blocks passed the motion gate. No nonzero whole-frame shift was accepted, so the live run does not demonstrate a correction. A local replay of a handheld frame with added noise recovered known translations up to 23 pixels horizontally with 0.0005 radian simulated rotation. At 0.001 radians the estimator declined the tested nonzero shifts. Local rotation, rolling shutter and subpixel motion remain limitations. Android reported light thermal pressure during testing.
 
 Run python checks/compare_cabinet.py --align using local/align with samsung, previous, aligned, nativehand and hand JPEGs numbered 1 through 3 per prefix. Handheld views are excluded from the measurements.
+
+### Studio 8.2.5 automatic stills
+
+PhotoPolicy classifies light using sensor ISO and exposure duration. Automatic Film trims a sustained elevated RAW reference in dim interiors after four valid samples. Its existing recovery guards exclude manual exposure, EV compensation, push, tap metering, lock, video and stacking. Processed Neutral adapts compensation and tone strength, with thresholds to avoid cycling near the light boundary. Film and Camera2 still own their respective exposure controllers. Standard retains the native JPEG.
+
+Fusion now filters shadow chroma across eight neighboring samples where color changes are small. Film uses ISO-dependent chroma filtering and caches repeated reference rows. Film starts idle pacing sooner. Neutral selects supported preview frame rates with a 15 or 20 fps ceiling on the test device, returning to the original range on interaction. Use python checks/compare_cabinet.py --unified with samsung, old, new, porold and pornew JPEGs numbered 1–3 in local/unified.
+
+| Three-shot means at 1× | Wood | Wall | Color fluctuation | Edge contrast | Median tap to sensor | Median publication |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Samsung Photo | 46.31 | 160.21 | 1.05 | 9.42 | — | — |
+| Fusion 8.2.4 | 48.45 | 163.37 | 1.02 | 9.65 | 134 ms | 619 ms |
+| Fusion 8.2.5 | 48.86 | 162.73 | 1.04 | 9.17 | 149 ms | 641 ms |
+| Portra 400 8.2.4 | 56.03 | 206.43 | 2.43 | 7.11 | — | — |
+| Portra 400 8.2.5 | 42.18 | 181.31 | 1.35 | 5.36 | — | — |
+
+The film reference moved from 0.0857 to 0.0673. Portra exposure changed from 1/19 to 1/30 s between builds. The resulting photo is darker, and the change in exposure and film grain affects both fluctuation and edge contrast. The intermediate run measured wood 47.88 and wall 192.67, indicating sensitivity to initial conditions. Fusion showed similar fluctuation to Samsung and slightly slower publication than 8.2.4. Samsung used 10 ms at ISO 2000 and Fusion used 30 ms at ISO 540. Results are specific to this scene.
+
+On the final S24+ build, the dark and bright meter fault tests recovered to RAW targets 0.055 and 0.0673. In a 130-second mixed test with five Fusion photos, battery telemetry went from 39.7 to 39.4 °C with Android thermal status 1 throughout. The app battery broadcast lagged behind shell telemetry, so Android thermal status remains an independent fallback. The phone requested 15 fps at idle and restored 15–30 fps on interaction. Three wake-up shots measured 343, 294 and 340 ms to the first sensor timestamp, compared with 140 and 151 ms for the next two active shots. All five saved. This is a short run with USB connected. Sustained thermal behavior, other stocks, daylight and moving subjects still require separate checks.

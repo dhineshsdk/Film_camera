@@ -19,6 +19,7 @@ import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import studio.capture.JpegPayload;
+import studio.capture.PhotoPolicy;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -37,7 +38,43 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     private ImageReader reader;
     private Size buffer,jpeg;
     private boolean balanced,fusion;
-    private int bias;
+    private int bias,normalBias,heat,thermal,scene=3,candidate=-1,streak;
+    private long interaction;
+    private boolean slowed;
+    private Range<Integer> idleFps,normalFps,warmFps,appliedFps;
+    private void refreshHeat(){
+        thermal=getSystemService(PowerManager.class).getCurrentThermalStatus();
+        Intent battery=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if(battery!=null)heat=battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,0);
+    }
+    private void cadence(boolean idle){
+        if(idleFps==null || session==null || preview==null)return;
+        Range<Integer> desired=idle?(warmFps!=null && thermal==0 && heat<390?warmFps:idleFps):normalFps;
+        if(desired.equals(appliedFps))return;
+        try{
+            preview.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,desired);
+            session.setRepeatingRequest(preview.build(),feedback,main);
+            slowed=idle;appliedFps=desired;
+            Log.i("StudioNeutral","idle="+idle+" fps="+desired+" temp="+heat+" status="+thermal);
+        }catch(Exception e){
+            preview.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,normalFps);
+            idleFps=null;
+            Log.w("StudioNeutral","Idle preview unavailable",e);
+        }
+    }
+    @Override public void onUserInteraction(){
+        super.onUserInteraction();
+        interaction=SystemClock.elapsedRealtime();
+        if(ready && slowed)cadence(false);
+    }
+    private final Runnable pace=new Runnable(){
+        public void run(){
+            if(!resumed || session==null)return;
+            refreshHeat();
+            if(ready && !busy && !seeking)cadence(SystemClock.elapsedRealtime()-interaction>=1000L*PhotoPolicy.idleSeconds(thermal,heat));
+            main.postDelayed(this,2500);
+        }
+    };
     private TextView style;
     private View previewLift;
     private Shot pending;
@@ -192,7 +229,8 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 Size[] yuv=map.getOutputSizes(ImageFormat.YUV_420_888);
                 if(step!=null && step.floatValue()>0 && range!=null && yuv!=null &&
                         Arrays.asList(yuv).contains(jpeg) && jpeg.getWidth()*(long)jpeg.getHeight()<=13000000L){
-                    bias=range.clamp(Math.round(-.2f/step.floatValue()));
+                    normalBias=range.clamp(Math.round(-PhotoPolicy.reserve(3,400)/step.floatValue()));
+                    bias=normalBias;
                     style.setVisibility(View.VISIBLE);
                     setStyle(getPreferences(MODE_PRIVATE).getBoolean("balanced",false));
                     if(balanced && getPreferences(MODE_PRIVATE).getBoolean("fusion",false))setFusion();
@@ -206,7 +244,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
         }catch(Exception e){status("Rear camera unavailable · return to Film");}
     }
     private void setStyle(boolean value){
-        balanced=value;fusion=false;
+        balanced=value;fusion=false;scene=3;bias=normalBias;
         style.setText(value?"Balanced":"Standard");
         style.setTextColor(value?GlassTokens.ACCENT_WARM:GlassTokens.TEXT_PRIMARY);
         style.setBackground(round(0xff242424,0,24));
@@ -232,6 +270,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     public void surfaceDestroyed(SurfaceHolder h){close();}
     private void close(){
         epoch++;opening=false;ready=false;
+        main.removeCallbacks(pace);slowed=false;streak=0;
         seeking=waiting=false;
         main.removeCallbacks(submitAfterFocus);
         main.removeCallbacks(resetFocus);main.removeCallbacks(timeout);
@@ -314,6 +353,17 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                         preview=device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                         preview.addTarget(surface);
                         auto(preview);
+                        normalFps=preview.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
+                        Range<Integer>[] ranges=chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+                        idleFps=warmFps=null;appliedFps=normalFps;
+                        if(ranges!=null && normalFps!=null)for(Range<Integer> r:ranges){
+                            if(r.getUpper()==20 && r.getLower()<=15 && normalFps.getUpper()>20)warmFps=r;
+                            if(r.getUpper()>=12 && r.getUpper()<=20 && r.getUpper()<normalFps.getUpper()
+                                    && (idleFps==null || r.getUpper()<idleFps.getUpper()))idleFps=r;
+                        }
+                        Log.i("StudioNeutral","supported="+Arrays.toString(ranges)+" preview="+normalFps);
+                        interaction=SystemClock.elapsedRealtime();
+                        main.post(pace);
                         session.setRepeatingRequest(preview.build(),feedback,main);
                     }catch(Exception e){failed(token,"Preview unavailable");}
                 }
@@ -343,6 +393,25 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
             long now=SystemClock.elapsedRealtime();
             if(now-lastInfo>300 && iso!=null && ns!=null && ns>0){
                 lastInfo=now;
+                if(balanced && !busy && !seeking && !slowed && now-focusStart>3600){
+                    int light=PhotoPolicy.light(iso,ns);
+                    int desired=PhotoPolicy.reserve(light,iso)>0?normalBias:0;
+                    if(light!=candidate){candidate=light;streak=0;}
+                    if(++streak>=3){
+                        if(scene!=light){
+                            scene=light;
+                            previewLift.setBackgroundColor(((6*(scene+1))<<24)|0xb4b4b4);
+                        }
+                        if(desired!=bias && (desired==0 || iso<1450) && (desired!=0 || iso>=1600 || iso*(ns*1e-9)<3.1)){
+                            int previous=bias;
+                            bias=desired;
+                            try{
+                                auto(preview);
+                                session.setRepeatingRequest(preview.build(),feedback,main);
+                            }catch(Exception e){bias=previous;auto(preview);}
+                        }
+                    }
+                }
                 info.setText("1/"+Math.round(1e9/ns)+" s     ISO "+iso+"     AWB");
             }
             Integer af=result.get(CaptureResult.CONTROL_AF_STATE);
@@ -404,6 +473,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     }
     private void capture(){
         if(!ready || busy || session==null)return;
+        interaction=SystemClock.elapsedRealtime();cadence(false);
         pending=new Shot((rotation+phoneAngle)%360);
         busy=true;controls();GlassHaptics.shutterClick(shutter);
         started=SystemClock.elapsedRealtime();
@@ -428,7 +498,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
             still.set(CaptureRequest.CONTROL_AF_REGIONS,preview.get(CaptureRequest.CONTROL_AF_REGIONS));
             still.set(CaptureRequest.CONTROL_AE_REGIONS,preview.get(CaptureRequest.CONTROL_AE_REGIONS));
             shot.burst=fusion && Runtime.getRuntime().maxMemory()>=192L*1024*1024 &&
-                getSystemService(PowerManager.class).getCurrentThermalStatus()<PowerManager.THERMAL_STATUS_MODERATE;
+                !PhotoPolicy.reduce(getSystemService(PowerManager.class).getCurrentThermalStatus(),heat);
             if(fusion && !shot.burst)status("Using one frame");
             CameraCaptureSession.CaptureCallback cb=new CameraCaptureSession.CaptureCallback(){
                 public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest q,TotalCaptureResult r){

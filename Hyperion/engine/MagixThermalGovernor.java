@@ -308,7 +308,7 @@ public final class MagixThermalGovernor {
         if (listener != null) {
             listener.onThermalPolicyUpdated(currentStage, mode, currentMaxBurst,
                     currentEcoStride, currentScopeMs, currentDepthNs, lastTempC, lastHeadroom);
-            depthPacer.update(currentStage,isEcoIdle(),now-lastInteractionMs>=20000);
+            depthPacer.update(currentStage,isEcoIdle(),now-lastInteractionMs>=12000);
         }
     }
 }

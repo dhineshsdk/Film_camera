@@ -4,10 +4,28 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import studio.capture.NeutralTone;
 import studio.capture.StillFusion;
+import studio.capture.PhotoPolicy;
 
 public class NeutralToneTest {
     static void check(boolean condition){if(!condition)throw new AssertionError();}
     public static void main(String[] args){
+        check(PhotoPolicy.light(100,1000000)==0 && PhotoPolicy.light(400,30000000)==3);
+        check(PhotoPolicy.noise(100,3)==0 && PhotoPolicy.noise(800,2)==2);
+        check(PhotoPolicy.reserve(3,1600)==0 && PhotoPolicy.reserve(0,100)==0);
+        check(PhotoPolicy.filmCeiling(3,400)>.067 && PhotoPolicy.filmCeiling(3,400)<.068);
+        check(!PhotoPolicy.reduce(1,404) && PhotoPolicy.reduce(2,350) && PhotoPolicy.reduce(0,405));
+        check(PhotoPolicy.idleSeconds(0,350)>PhotoPolicy.idleSeconds(1,380));
+        for(int iso:new int[]{100,300,500,900}){
+            int prev=-1;
+            for(int y=0;y<256;y++){
+                byte[] frame=new byte[96];
+                Arrays.fill(frame,(byte)y);
+                NeutralTone.adaptive(frame,null,8,8,false,iso,10000000L);
+                int next=frame[27]&255;
+                check(next>=prev && (y!=0 || next==0) && (y!=255 || next==255));
+                prev=next;
+            }
+        }
         check(NeutralTone.tone(0)==0 && NeutralTone.tone(255)==255);
         for(int i=1;i<256;i++)check(NeutralTone.tone(i)>=NeutralTone.tone(i-1));
         check(NeutralTone.tone(40)>40 && NeutralTone.tone(220)<220);
@@ -26,6 +44,13 @@ public class NeutralToneTest {
         n[74]=106;n[75]=125;
         NeutralTone.apply(n,8,8);
         check(n[24]==NeutralTone.tone(100) && n[74]==103 && n[75]==125);
+        Arrays.fill(n,(byte)50);
+        n[74]=56;n[75]=89;
+        byte[] result=new byte[96];
+        NeutralTone.adaptive(n,result,8,8,true,500,30000000);
+        check(result[74]==51 && result[75]==89 && n[74]==56);
+        NeutralTone.adaptive(n,result,8,8,true,100,1000000);
+        check(result[74]==56 && result[75]==89);
         byte[] a=new byte[16*8*3/2];
         Arrays.fill(a,(byte)100);
         byte[] b=a.clone(),c=a.clone();
