@@ -9,7 +9,7 @@ $tools="$cache/android-14"
 $jar="$cache/android-34/android.jar"
 New-Item -ItemType Directory -Force ../build/checks | Out-Null
 & "$tools/aapt2.exe" link -I $jar --manifest AndroidManifest.xml -o ../build/checks/base.apk
-javac.exe -g -parameters -encoding UTF-8 --release 17 -cp $jar -d ../build/checks Sweep.java Chart.java OpticsRun.java NeutralRun.java ../engine/JpegPayload.java
+javac.exe -g -parameters -encoding UTF-8 --release 17 -cp $jar -d ../build/checks Sweep.java Chart.java OpticsRun.java NeutralRun.java ../engine/JpegPayload.java ../engine/NeutralTone.java
 Set-Location ../build/checks
 jar.exe cf tests.jar -C . studio
 & "$tools/d8.bat" --min-api 34 --lib $jar --output . tests.jar

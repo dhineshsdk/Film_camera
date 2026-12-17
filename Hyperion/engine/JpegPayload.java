@@ -10,6 +10,16 @@ public final class JpegPayload {
         if(b.remaining()<4 || b.getShort()!=(short)0xffd8)throw new IOException("Missing SOI");
         boolean scan=false,seenScan=false;
         while(b.hasRemaining()){
+            // Scan entropy data a word at a time. A marker always starts with
+            // FF, so look for any zero byte in the complemented word. A hit
+            // still goes through the normal marker and byte-stuffing checks.
+            if(scan && b.remaining()>=8){
+                long word=~b.getLong(b.position());
+                if(((word-0x0101010101010101L)&~word&0x8080808080808080L)==0){
+                    b.position(b.position()+8);
+                    continue;
+                }
+            }
             if((b.get()&255)!=255){
                 if(scan)continue;
                 throw new IOException("Missing marker");

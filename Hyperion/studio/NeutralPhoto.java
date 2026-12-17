@@ -19,6 +19,8 @@ import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import studio.capture.JpegPayload;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /** Independent Camera2 session. Returning to Film resumes the previous stock and settings. */
 public final class NeutralPhoto extends Activity implements SurfaceHolder.Callback {
@@ -34,11 +36,26 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     private CaptureRequest.Builder preview;
     private ImageReader reader;
     private Size buffer,jpeg;
+    private boolean balanced;
+    private int bias;
+    private TextView style;
+    private View previewLift;
+    private Shot pending;
+    private static final class Shot {
+        final long tap=SystemClock.elapsedRealtimeNanos();
+        final CompletableFuture<TotalCaptureResult> result=new CompletableFuture<>();
+        final int angle;
+        Shot(int angle){this.angle=angle;}
+    }
     private String id;
     private OrientationEventListener orientation;
     private int rotation,phoneAngle,epoch,attempts;
     private boolean resumed,opening,ready,busy,saving,returnAfterSave;
     private long started,lastInfo;
+    private int focusGeneration;
+    private long focusStart;
+    private boolean seeking,waiting;
+    private final Runnable submitAfterFocus=this::submit;
     private final Runnable resetFocus=()->focus(null);
     private final Runnable timeout=()->{
         if(busy && !saving){returnAfterSave=false;close();status("Capture timed out · tap to retry");}
@@ -100,6 +117,8 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
         FrameLayout frame=new FrameLayout(this);
         view=new SurfaceView(this);
         frame.addView(view,new FrameLayout.LayoutParams(-1,-1));
+        previewLift=new View(this);
+        frame.addView(previewLift,new FrameLayout.LayoutParams(-1,-1));
         ring=new View(this);
         ring.setBackground(round(0,GlassTokens.ACCENT_WARM,32));
         ring.setVisibility(View.GONE);
@@ -119,7 +138,22 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
         shutter.setContentDescription("Take neutral photo");
         shutter.setOnClickListener(v->capture());
         controls();
-        root.addView(shutter,new LinearLayout.LayoutParams(dp(74),dp(74)));
+        FrameLayout dock=new FrameLayout(this);
+        dock.addView(shutter,new FrameLayout.LayoutParams(dp(74),dp(74),Gravity.CENTER));
+        style=label("Standard",13,GlassTokens.TEXT_PRIMARY);
+        style.setVisibility(View.GONE);
+        style.setOnClickListener(v->{
+            if(busy || opening || !ready)return;
+            GlassHaptics.selectionTick(v);
+            close();
+            setStyle(!balanced);
+            attempts=0;
+            open();
+        });
+        FrameLayout.LayoutParams chip=new FrameLayout.LayoutParams(dp(96),dp(48),Gravity.CENTER_VERTICAL|Gravity.START);
+        chip.leftMargin=dp(12);
+        dock.addView(style,chip);
+        root.addView(dock,new LinearLayout.LayoutParams(-1,dp(74)));
         root.addView(label("1×   ·   Tap to focus",12,GlassTokens.TEXT_SECONDARY),
                 new LinearLayout.LayoutParams(-1,dp(44)));
         setContentView(root);
@@ -147,6 +181,15 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 StreamConfigurationMap map=c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
                 jpeg=pick(map.getOutputSizes(ImageFormat.JPEG),12000000);
                 buffer=pick(map.getOutputSizes(SurfaceHolder.class),1200000);
+                Rational step=c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+                Range<Integer> range=c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+                Size[] yuv=map.getOutputSizes(ImageFormat.YUV_420_888);
+                if(step!=null && step.floatValue()>0 && range!=null && yuv!=null &&
+                        Arrays.asList(yuv).contains(jpeg) && jpeg.getWidth()*(long)jpeg.getHeight()<=13000000L){
+                    bias=range.clamp(Math.round(-.2f/step.floatValue()));
+                    style.setVisibility(View.VISIBLE);
+                    setStyle(getPreferences(MODE_PRIVATE).getBoolean("balanced",false));
+                }
                 rotation=c.get(CameraCharacteristics.SENSOR_ORIENTATION);
                 chars=c;id=key;break;
             }
@@ -154,6 +197,14 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
             view.getHolder().addCallback(this);
             view.getHolder().setFixedSize(buffer.getWidth(),buffer.getHeight());
         }catch(Exception e){status("Rear camera unavailable · return to Film");}
+    }
+    private void setStyle(boolean value){
+        balanced=value;
+        style.setText(value?"Balanced":"Standard");
+        style.setTextColor(value?GlassTokens.ACCENT_WARM:GlassTokens.TEXT_PRIMARY);
+        style.setBackground(round(0xff242424,0,24));
+        style.setContentDescription(value?"Balanced tone. Switch to Standard":"Standard tone. Switch to Balanced");
+        previewLift.setBackgroundColor(value?0x19b4b4b4:0);
     }
     private void returnToFilm(){
         if(!busy){finish();return;}
@@ -169,6 +220,8 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     public void surfaceDestroyed(SurfaceHolder h){close();}
     private void close(){
         epoch++;opening=false;ready=false;
+        seeking=waiting=false;
+        main.removeCallbacks(submitAfterFocus);
         main.removeCallbacks(resetFocus);main.removeCallbacks(timeout);
         ring.setVisibility(View.GONE);
         if(!saving){busy=false;returnAfterSave=false;}
@@ -186,6 +239,12 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     private void failed(int token,String reason){
         if(token!=epoch)return;
         close();
+        if(balanced && resumed && !saving){
+            setStyle(false);
+            status("Balanced unavailable · reverting to Standard");
+            main.postDelayed(this::open,350);
+            return;
+        }
         status(reason+" · tap to retry");
     }
     private void open(){
@@ -217,7 +276,8 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     }
     private void configure(int token,Surface surface){
         try{
-            reader=ImageReader.newInstance(jpeg.getWidth(),jpeg.getHeight(),ImageFormat.JPEG,2);
+            reader=ImageReader.newInstance(jpeg.getWidth(),jpeg.getHeight(),
+                balanced?ImageFormat.YUV_420_888:ImageFormat.JPEG,2);
             reader.setOnImageAvailableListener(src->{
                 if(token!=epoch || src!=reader)return;
                 Image image=src.acquireNextImage();
@@ -225,7 +285,8 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 if(!busy || saving){image.close();return;}
                 saving=true;
                 main.removeCallbacks(timeout);
-                disk.execute(()->save(image));
+                Shot shot=pending;
+                disk.execute(()->save(image,shot));
             },main);
             device.createCaptureSession(Arrays.asList(surface,reader.getSurface()),new CameraCaptureSession.StateCallback(){
                 public void onConfigured(CameraCaptureSession s){
@@ -242,12 +303,13 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
             },main);
         }catch(Exception e){failed(token,"Stream unavailable");}
     }
-    private static void auto(CaptureRequest.Builder b){
+    private void auto(CaptureRequest.Builder b){
         b.set(CaptureRequest.CONTROL_MODE,CaptureRequest.CONTROL_MODE_AUTO);
         b.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_ON);
         b.set(CaptureRequest.CONTROL_AWB_MODE,CaptureRequest.CONTROL_AWB_MODE_AUTO);
         b.set(CaptureRequest.FLASH_MODE,CaptureRequest.FLASH_MODE_OFF);
         b.set(CaptureRequest.CONTROL_EFFECT_MODE,CaptureRequest.CONTROL_EFFECT_MODE_OFF);
+        if(balanced)b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,bias);
     }
     private final CameraCaptureSession.CaptureCallback feedback=new CameraCaptureSession.CaptureCallback(){
         public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest q,TotalCaptureResult result){
@@ -258,6 +320,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 Integer ae=result.get(CaptureResult.CONTROL_AE_STATE);
                 if(Objects.equals(ae,CaptureResult.CONTROL_AE_STATE_SEARCHING))return;
                 ready=true;opening=false;attempts=0;controls();status("");
+                getPreferences(MODE_PRIVATE).edit().putBoolean("balanced",balanced).apply();
             }
             long now=SystemClock.elapsedRealtime();
             if(now-lastInfo>300 && iso!=null && ns!=null && ns>0){
@@ -265,15 +328,24 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 info.setText("1/"+Math.round(1e9/ns)+" s     ISO "+iso+"     AWB");
             }
             Integer af=result.get(CaptureResult.CONTROL_AF_STATE);
-            if(ring.getVisibility()==View.VISIBLE && !ring.isSelected() && Objects.equals(af,CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED)){
-                ring.setSelected(true);
-                ring.setBackground(round(0,GlassTokens.ACCENT_FOCUS,32));
+            if(seeking && Objects.equals(q.getTag(),focusGeneration) && af!=null &&
+                    (af==CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                     af==CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)){
+                seeking=false;
+                boolean locked=af==CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED;
+                ring.setBackground(round(0,locked?GlassTokens.ACCENT_FOCUS:GlassTokens.ACCENT_RECORD,32));
+                Log.i("StudioNeutral","focusLocked="+locked+" focusMs="+(now-focusStart));
+                if(waiting)submit();
             }
         }
     };
     private void focus(PointF tap){
         main.removeCallbacks(resetFocus);
         if(!ready || session==null)return;
+        if(busy){main.postDelayed(resetFocus,300);return;}
+        seeking=false;
+        preview.setTag(++focusGeneration);
+        focusStart=SystemClock.elapsedRealtime();
         try{
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
             session.capture(preview.build(),null,main);
@@ -284,7 +356,6 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 preview.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
                 ring.setVisibility(View.GONE);
             }else{
-                ring.setSelected(false);
                 ring.setBackground(round(0,GlassTokens.ACCENT_WARM,32));
                 Rect sensor=chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
                 float x=rotation==270?1-tap.y:tap.y, y=rotation==270?tap.x:1-tap.x;
@@ -294,6 +365,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 MeteringRectangle[] regions={new MeteringRectangle(sensor.left+l,sensor.top+t,size,size,900)};
                 if(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE)>0)preview.set(CaptureRequest.CONTROL_AE_REGIONS,regions);
                 if(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF)>0){
+                    seeking=true;
                     preview.set(CaptureRequest.CONTROL_AF_REGIONS,regions);
                     preview.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_AUTO);
                     preview.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_START);
@@ -303,7 +375,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 main.postDelayed(resetFocus,3500);
             }
             session.setRepeatingRequest(preview.build(),feedback,main);
-        }catch(Exception e){ring.setVisibility(View.GONE);status("Focus unavailable");}
+        }catch(Exception e){seeking=false;ring.setVisibility(View.GONE);status("Focus unavailable");}
     }
     @Override public boolean onKeyDown(int key,KeyEvent e){
         if(key==KeyEvent.KEYCODE_VOLUME_DOWN || key==KeyEvent.KEYCODE_VOLUME_UP){
@@ -314,38 +386,67 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     }
     private void capture(){
         if(!ready || busy || session==null)return;
+        pending=new Shot((rotation+phoneAngle)%360);
         busy=true;controls();GlassHaptics.shutterClick(shutter);
         started=SystemClock.elapsedRealtime();
         status("Capturing…");main.postDelayed(timeout,8000);
+        long remaining=focusStart+350-started;
+        if(seeking && remaining>0){
+            waiting=true;
+            main.postDelayed(submitAfterFocus,remaining);
+        }else submit();
+    }
+    private void submit(){
+        main.removeCallbacks(submitAfterFocus);
+        waiting=false;
+        if(!busy || session==null)return;
+        Shot shot=pending;
         try{
             CaptureRequest.Builder still=device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             auto(still);
             still.addTarget(reader.getSurface());
-            still.set(CaptureRequest.JPEG_ORIENTATION,(rotation+phoneAngle)%360);
+            if(!balanced)still.set(CaptureRequest.JPEG_ORIENTATION,shot.angle);
             still.set(CaptureRequest.CONTROL_AF_MODE,preview.get(CaptureRequest.CONTROL_AF_MODE));
             still.set(CaptureRequest.CONTROL_AF_REGIONS,preview.get(CaptureRequest.CONTROL_AF_REGIONS));
             still.set(CaptureRequest.CONTROL_AE_REGIONS,preview.get(CaptureRequest.CONTROL_AE_REGIONS));
             session.capture(still.build(),new CameraCaptureSession.CaptureCallback(){
+                public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest q,TotalCaptureResult r){
+                    shot.result.complete(r);
+                    Long stamp=r.get(CaptureResult.SENSOR_TIMESTAMP);
+                    if(stamp!=null && Objects.equals(chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE),
+                            CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME))
+                        Log.i("StudioNeutral","tapToSensorMs="+(stamp-shot.tap)/1000000+
+                            " af="+r.get(CaptureResult.CONTROL_AF_STATE)+" balanced="+balanced);
+                }
                 public void onCaptureFailed(CameraCaptureSession s,CaptureRequest q,CaptureFailure f){
-                    if(s==session && !saving)complete(false);
+                    shot.result.completeExceptionally(new IOException("Capture failed"));
+                    if(s==session && shot==pending && !saving)complete(false);
                 }
             },main);
         }catch(Exception e){complete(false);}
     }
-    private void save(Image image){
+    private void save(Image image,Shot shot){
         Uri uri=null;
         ContentResolver resolver=getContentResolver();
         boolean ok=false;
         try(image){
-            ByteBuffer jpegData=JpegPayload.primary(image.getPlanes()[0].getBuffer());
+            boolean tone=image.getFormat()==ImageFormat.YUV_420_888;
             ContentValues values=new ContentValues();
-            values.put(MediaStore.Images.Media.DISPLAY_NAME,"IMG_"+System.currentTimeMillis()+"_neutral.jpg");
+            values.put(MediaStore.Images.Media.DISPLAY_NAME,"IMG_"+System.currentTimeMillis()+
+                    (tone?"_balanced.jpg":"_neutral.jpg"));
             values.put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
             values.put(MediaStore.Images.Media.RELATIVE_PATH,"DCIM/Magix");
             values.put(MediaStore.Images.Media.IS_PENDING,1);
             uri=Objects.requireNonNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values));
-            try(OutputStream out=Objects.requireNonNull(resolver.openOutputStream(uri));
-                java.nio.channels.WritableByteChannel channel=java.nio.channels.Channels.newChannel(out)){
+            if(tone){
+                TotalCaptureResult r=shot.result.get(2,TimeUnit.SECONDS);
+                if(!Objects.equals(r.get(CaptureResult.SENSOR_TIMESTAMP),image.getTimestamp()))
+                    throw new IOException("Image timestamp mismatch");
+                BalancedJpeg.write(resolver,uri,image,r,shot.angle);
+            }else try(ParcelFileDescriptor fd=Objects.requireNonNull(resolver.openFileDescriptor(uri,"w"));
+                     FileOutputStream out=new FileOutputStream(fd.getFileDescriptor())){
+                ByteBuffer jpegData=JpegPayload.primary(image.getPlanes()[0].getBuffer());
+                java.nio.channels.WritableByteChannel channel=out.getChannel();
                 while(jpegData.hasRemaining())channel.write(jpegData);
             }
             values.clear();values.put(MediaStore.Images.Media.IS_PENDING,0);

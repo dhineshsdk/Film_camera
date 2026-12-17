@@ -1,10 +1,10 @@
 # Magix photography development
 
-This folder contains the Studio 8.2.1 Java overrides, Android packaging tools and regression tests. The parent repository also contains an earlier Camera2/Vulkan codebase. Treat it as a separate implementation until native interfaces and image output have been compared. The Studio build does not compile those native sources.
+This folder contains the Studio 8.2.2 Java overrides, Android packaging tools and regression tests. The parent repository also contains an earlier Camera2/Vulkan codebase. Treat it as a separate implementation until native interfaces and image output have been compared. The Studio build does not compile those native sources.
 
 ## Neutral photo
 
-In Glass Photo, tap the film name and choose Neutral. Shoot a rear 1× JPEG with automatic metering, tap focus and no Studio film effects. Tap Film to return to your stock.
+In Glass Photo, tap the film name and choose Neutral. Shoot a rear 1× JPEG with automatic metering, tap focus and no Studio film effects. Tap Film to return to your stock. On supported cameras, tap Standard beside the shutter to try Balanced. It remembers your last successful selection. Balanced lifts shadows and compresses bright tones in a single frame. Preview brightness is approximate. Standard retains the camera JPEG and is faster to save.
 
 ## Local build
 

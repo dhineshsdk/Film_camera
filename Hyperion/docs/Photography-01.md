@@ -85,3 +85,20 @@ The on-screen shutter and volume key published three 4000 × 3000 photos. Tap-to
 | Studio Neutral | 608 | 1/33 s | 40.24 | 162.01 | 0.50% | 1.35 |
 
 The bright wall is similar. Shadows, near-white pixels and color variation still differ. Further tests need moving subjects, backlight and a neutral gray target. To regenerate the cabinet comparison, put live1.jpg through live3.jpg and samsung1.jpg through samsung3.jpg in local/neutral821 and run `python checks/compare_cabinet.py --neutral`.
+
+### Studio 8.2.2 indoor comparison
+
+Galaxy S24+ rear 1×, three photos per mode. Patches use SDR luma on a 0–255 scale. Color fluctuation estimates frame-to-frame red minus blue variation in the wood, including motion.
+
+| Mode | ISO | Wood | Wall | Luma ≥250 | Color fluctuation | Median press to sensor | Median press to publication |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Samsung Photo | 2000 | 45.97 | 163.42 | 0.03% | 1.01 | — | — |
+| 8.2.1 Neutral | 562 | 37.24 | 158.51 | 0.31% | 1.24 | — | 455 ms |
+| 8.2.2 Standard | 615 | 39.46 | 162.18 | 0.48% | 1.32 | 144 ms | 411 ms |
+| 8.2.2 Balanced | 530 | 47.08 | 163.52 | 0.11% | 1.44 | 139 ms | 536 ms |
+
+Samsung exposed for 10 ms and Studio for about 30 ms. Balanced requests about −0.2 EV and processes one YUV frame on the save worker. It better matched brightness here, with softer texture, higher color fluctuation and slower publication. Standard remains the initial choice. The preview lift approximates the saved curve. Outdoor and moving subjects need testing.
+
+Tap metering produced ISO 853 on wood and 514 on the wall. A shutter press during focus waits up to 350 ms from the focus tap. Immediate Back saved and returned to Film. Six stock captures completed with battery temperature rising from 35.4 to 36.7 °C and Android thermal status 0 at both ends. Sustained heat remains untested.
+
+Run python checks/compare_cabinet.py --balanced with local/day17 containing samsung, before, standard and balanced JPEGs numbered 1 through 3 per prefix. Keep images and reports local.

@@ -76,6 +76,30 @@ public final class NeutralRun extends Instrumentation {
         b.set(CaptureRequest.CONTROL_AWB_MODE,CaptureRequest.CONTROL_AWB_MODE_AUTO);
         b.set(CaptureRequest.FLASH_MODE,CaptureRequest.FLASH_MODE_OFF);
         b.set(CaptureRequest.CONTROL_EFFECT_MODE,CaptureRequest.CONTROL_EFFECT_MODE_OFF);
+        String variant=args.getString("variant","");
+        if(variant.equals("yuvUnder") || variant.equals("yuvTone"))
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,-2);
+        if(variant.equals("zsl") && template==CameraDevice.TEMPLATE_STILL_CAPTURE)
+            b.set(CaptureRequest.CONTROL_ENABLE_ZSL,true);
+        if(variant.equals("hdr")){
+            b.set(CaptureRequest.CONTROL_MODE,CaptureRequest.CONTROL_MODE_USE_SCENE_MODE);
+            b.set(CaptureRequest.CONTROL_SCENE_MODE,CaptureRequest.CONTROL_SCENE_MODE_HDR);
+        }
+        if(variant.equals("fast") && template==CameraDevice.TEMPLATE_STILL_CAPTURE){
+            b.set(CaptureRequest.TONEMAP_MODE,CaptureRequest.TONEMAP_MODE_FAST);
+            b.set(CaptureRequest.NOISE_REDUCTION_MODE,CaptureRequest.NOISE_REDUCTION_MODE_FAST);
+        }
+        if(variant.equals("curve") || variant.equals("shoulder")){
+            float[] curve=new float[256];
+            for(int i=0;i<128;i++){
+                float x=i/127f;
+                curve[2*i]=x;
+                curve[2*i+1]=variant.equals("curve")?(float)Math.pow(x,1.0/2.3)
+                    :(float)(1.0-Math.pow(1.0-x,5.5));
+            }
+            b.set(CaptureRequest.TONEMAP_MODE,CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE);
+            b.set(CaptureRequest.TONEMAP_CURVE,new android.hardware.camera2.params.TonemapCurve(curve,curve,curve));
+        }
         if(iso>0 && template==CameraDevice.TEMPLATE_STILL_CAPTURE){
             b.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,exposure);
@@ -107,6 +131,13 @@ public final class NeutralRun extends Instrumentation {
                 catch(CameraAccessException e){return false;}
             }).findFirst().orElseThrow();
             CameraCharacteristics chars=manager.getCameraCharacteristics(id);
+            log.append("CAPS tones=").append(Arrays.toString(chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)))
+                .append(" points=").append(chars.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS))
+                .append(" scenes=").append(Arrays.toString(chars.get(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES)))
+                .append(" nr=").append(Arrays.toString(chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)))
+                .append(" evStep=").append(chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP))
+                .append(" clock=").append(chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE))
+                .append(" zsl=").append(chars.getAvailableCaptureRequestKeys().contains(CaptureRequest.CONTROL_ENABLE_ZSL)).append("\n");
             iso=Integer.parseInt(args.getString("iso","0"));
             exposure=Long.parseLong(args.getString("ns","0"));
             if(iso!=0 || exposure!=0){
@@ -118,7 +149,9 @@ public final class NeutralRun extends Instrumentation {
                     "unsupported sensor controls");
             }
             StreamConfigurationMap map=chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-            Size jpeg=select(map.getOutputSizes(ImageFormat.JPEG),12000000);
+            boolean yuv=args.getString("variant","").startsWith("yuv");
+            int format=yuv?ImageFormat.YUV_420_888:ImageFormat.JPEG;
+            Size jpeg=select(map.getOutputSizes(format),12000000);
             Size preview=select(map.getOutputSizes(SurfaceHolder.class),1200000);
             long start=SystemClock.elapsedRealtime();
             Finder finder=(Finder)startActivitySync(new Intent(ctx,Finder.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -134,7 +167,7 @@ public final class NeutralRun extends Instrumentation {
                 }
             },handler);
             camera=opened.orTimeout(6,TimeUnit.SECONDS).get();
-            try(ImageReader reader=ImageReader.newInstance(jpeg.getWidth(),jpeg.getHeight(),ImageFormat.JPEG,2)){
+            try(ImageReader reader=ImageReader.newInstance(jpeg.getWidth(),jpeg.getHeight(),format,2)){
                 CompletableFuture<CameraCaptureSession> configured=new CompletableFuture<>();
                 Surface surface=a.view.getHolder().getSurface();
                 camera.createCaptureSession(Arrays.asList(surface,reader.getSurface()),new CameraCaptureSession.StateCallback(){
@@ -166,6 +199,7 @@ public final class NeutralRun extends Instrumentation {
                         if(image!=null && !photo.complete(image))image.close();
                     },handler);
                     long tap=SystemClock.elapsedRealtime();
+                    long tapNs=SystemClock.elapsedRealtimeNanos();
                     session.capture(shot,new CameraCaptureSession.CaptureCallback(){
                         public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest q,TotalCaptureResult r){result.complete(r);}
                         public void onCaptureFailed(CameraCaptureSession s,CaptureRequest q,CaptureFailure f){
@@ -179,11 +213,28 @@ public final class NeutralRun extends Instrumentation {
                         if(iso>0)check(Objects.equals(r.get(CaptureResult.SENSOR_SENSITIVITY),iso)
                             && Math.abs(r.get(CaptureResult.SENSOR_EXPOSURE_TIME)-exposure)<=exposure/100,
                             "device changed requested exposure");
-                        ByteBuffer data=JpegPayload.primary(image.getPlanes()[0].getBuffer());
                         try(FileOutputStream out=new FileOutputStream(new File(dir,"frame"+i+".jpg"))){
-                            while(data.hasRemaining())out.getChannel().write(data);
+                            if(yuv){
+                                int w=image.getWidth(),h=image.getHeight();
+                                byte[] n=new byte[w*h*3/2];
+                                for(int plane=0;plane<3;plane++){
+                                    Image.Plane p=image.getPlanes()[plane];
+                                    studio.capture.NeutralTone.pack(n,w,h,plane,p.getBuffer(),p.getRowStride(),p.getPixelStride());
+                                }
+                                if(args.getString("variant","").equals("yuvTone"))studio.capture.NeutralTone.apply(n,w,h);
+                                check(new android.graphics.YuvImage(n,ImageFormat.NV21,w,h,null)
+                                    .compressToJpeg(new android.graphics.Rect(0,0,w,h),96,out),"compress failed");
+                                log.append("YUV elapsedMs=").append(SystemClock.elapsedRealtime()-tap).append("\n");
+                            }else{
+                                ByteBuffer data=JpegPayload.primary(image.getPlanes()[0].getBuffer());
+                                while(data.hasRemaining())out.getChannel().write(data);
+                            }
                         }
+                        if(i==1)log.append("CURVE ").append(String.valueOf(r.get(CaptureResult.TONEMAP_CURVE))).append("\n");
                         log.append("NEUTRAL ").append(new JSONObject().put("frame",i).put("camera",id)
+                            .put("tone",r.get(CaptureResult.TONEMAP_MODE)).put("nr",r.get(CaptureResult.NOISE_REDUCTION_MODE))
+                            .put("zsl",r.get(CaptureResult.CONTROL_ENABLE_ZSL))
+                            .put("sensorDeltaMs",(image.getTimestamp()-tapNs)/1000000)
                             .put("previewISO",before.get(CaptureResult.SENSOR_SENSITIVITY))
                             .put("previewNs",before.get(CaptureResult.SENSOR_EXPOSURE_TIME))
                             .put("iso",r.get(CaptureResult.SENSOR_SENSITIVITY)).put("ns",r.get(CaptureResult.SENSOR_EXPOSURE_TIME))

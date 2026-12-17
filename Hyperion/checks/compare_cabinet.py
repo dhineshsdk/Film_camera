@@ -6,10 +6,14 @@ from PIL import Image, ImageOps
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--neutral", action="store_true", help="Compare integrated Neutral with Samsung Photo")
+parser.add_argument("--balanced", action="store_true", help="Compare both Neutral modes against the previous build and Samsung")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1] / "local" / ("neutral821" if args.neutral else "neutral")
 names = {"samsung": "Samsung Photo"}
-if args.neutral:
+if args.balanced:
+    root = root.parent / "day17"
+    names.update({"balanced": "Studio 8.2.2 · Balanced", "standard": "Studio 8.2.2 · Standard", "before": "Studio 8.2.1 · Neutral"})
+elif args.neutral:
     names["live"] = "Studio 8.2.1 · Neutral"
 else:
     names.update({"frame": "Camera2 JPEG", "studio": "Studio · Portra 400"})
@@ -49,7 +53,7 @@ main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1
 img{width:100%}section{overflow:auto}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #444;padding:10px;text-align:right}td:first-child,th:first-child{text-align:left}
 p{max-width:80ch;color:#c9c9c6}</style>
 <h1>Indoor light at 1×</h1>
-<p>Open a photo for the full-resolution original. The middle frame of each series is shown in a common center crop. Camera2 uses the phone’s JPEG processing without Studio effects.</p>
+<p>Open a photo for the full-resolution original. The middle frame of each series is shown in a common center crop. Standard uses camera JPEG processing. Balanced adjusts a single YUV frame before JPEG encoding.</p>
 <main>"""+"".join(cards)+"""</main>
 <section><table><tr><th>Three-shot mean</th><th>Wood</th><th>Blue wall</th><th>Near white (%)</th><th>Color fluctuation</th></tr>"""+"".join(rows)+"""</table></section>
 <p>Wood and wall are average SDR luma from 0 to 255. Near white counts luma at least 250. Color fluctuation is the standard deviation of the change in red minus blue on the wood, divided by √2 and averaged over consecutive pairs. Grain, small shifts and processing can all change this estimate.</p>
