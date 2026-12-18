@@ -66,7 +66,7 @@ final class FinderMatch implements Runnable {
     public void run(){
         if(!running)return;
         int level=0;
-        boolean protectedPortra=false;
+        float amount=0;
         try{
             Object c=read(a,"cameraEngine");
             if(c!=null && surface.isShown() && surface.getHolder().getSurface().isValid()
@@ -74,7 +74,7 @@ final class FinderMatch implements Runnable {
                 int iso=(int)read(c,"resultIso");
                 level=ShadowFinish.strength(iso,(long)read(c,"resultExposureNs"));
                 int stock=selectedStock();
-                protectedPortra=stock==PortraDaylight.STOCK && ExposureRecovery.protectedFor(read(c,"captureSession"));
+                amount=ExposureRecovery.amountFor(read(c,"captureSession"));
                 if(level>0 && stock!=toneStock){
                     java.lang.reflect.Method tag=a.getClass().getDeclaredMethod("activeFileTag");
                     tag.setAccessible(true);
@@ -82,17 +82,17 @@ final class FinderMatch implements Runnable {
                     toneStock=stock;
                 }
                 com.s24film.camera.MagixThermalGovernor g=(com.s24film.camera.MagixThermalGovernor)read(a,"thermalGovernor");
-                if(level>0 && iso>=320 && g!=null && g.getStage()<2 && !g.isEcoIdle()
+                if(amount==0 && level>0 && iso>=320 && g!=null && g.getStage()<2 && !g.isEcoIdle()
                         && g.getMode()!=2 && !(boolean)read(a,"captureInFlight")
                         && surface.getHeight()>=surface.getWidth()){
                     if(!copying)sample(read(c,"captureSession"));
                 }else if(g==null || g.getStage()>=2 || g.isEcoIdle() || iso<320)clear();
             }
         }catch(ReflectiveOperationException | RuntimeException ignored){clear();}
-        if(level==0)clear();
+        if(level==0 || amount>0)clear();
         veil.setBounds(imageArea(surface.getWidth(),surface.getHeight()));
         // Approximate the toe and shoulder together, without a per-frame GPU readback.
-        int color=protectedPortra?0x33959595:portraTone?ShadowFinish.portraOverlay(level):(level*9<<24)|0x919191;
+        int color=amount>0?((Math.round(amount*51)<<24)|0x959595):portraTone?ShadowFinish.portraOverlay(level):(level*9<<24)|0x919191;
         if(veil.getColor()!=color)veil.setColor(color);
         main.postDelayed(this,level==0?500:300);
     }

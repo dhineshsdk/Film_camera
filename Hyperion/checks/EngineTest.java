@@ -80,10 +80,29 @@ public final class EngineTest {
                     }
                     check(rgba[j+3]==-1,"alpha corrupted");
                 }
+                // Exercise the actual finish after every packaged profile's grade.
+                byte[] baseline=rgba.clone();
+                studio.FilmTone.finish(rgba,64,64,0);
+                check(Arrays.equals(baseline,rgba),"inactive finish changed grade "+id);
+                for(float amount:new float[]{.35f,1f}){
+                    byte[] output=baseline.clone();
+                    studio.FilmTone.finish(output,64,64,amount);
+                    check(!Arrays.equals(output,baseline),"inactive correction "+id);
+                    for(int j=0;j<output.length;j+=4){
+                        check(output[j+3]==-1,"alpha changed "+id);
+                        for(int c=0;c<3;c++){
+                            int a=j+c,b=j+(c+1)%3;
+                            int oldDiff=(baseline[a]&255)-(baseline[b]&255);
+                            int newDiff=(output[a]&255)-(output[b]&255);
+                            check(oldDiff*newDiff>=0 && (oldDiff!=0 || newDiff==0),"hue ordering "+id);
+                        }
+                    }
+                }
             }
             check(input.read()==-1,"profile size");
         }
         System.out.println("995328 opaque pixel comparisons passed across 243 profiles, alpha fallback intact");
+        System.out.println("All 243 graded buffers passed inactive, partial and full Film tone checks");
     }
     public static void main(String[] args) throws Exception { thermal(); pixels(args[0]); }
 }

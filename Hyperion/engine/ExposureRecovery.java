@@ -14,14 +14,16 @@ final class ExposureRecovery {
   private Object lastSession;
   private int consecutive,highSamples;
   private boolean recoveringDark;
-  private final PortraDaylight daylight=new PortraDaylight();
-  private static volatile java.lang.ref.WeakReference<Object> protectedSession=new java.lang.ref.WeakReference<>(null);
-
-  static boolean protectedFor(Object session){
-    return session!=null && session==protectedSession.get();
+  private final FilmExposure daylight=new FilmExposure();
+  // The preview and asynchronous saver read the same immutable value per session.
+  private static final java.util.Map<Object,Float> amounts=new java.util.WeakHashMap<>();
+  static synchronized float amountFor(Object session){
+    return session==null?0:amounts.getOrDefault(session,0f);
   }
-  private void publish(Object session){
-    if(protectedSession.get()!=session)protectedSession=new java.lang.ref.WeakReference<>(session);
+  private static synchronized void publish(Object session,float amount){
+    if(session==null)return;
+    if(amount>0)amounts.put(session,amount);
+    else amounts.remove(session);
   }
 
   private Field field(Object camera, String name) throws ReflectiveOperationException {
@@ -54,16 +56,15 @@ final class ExposureRecovery {
         try {
           Object session = field(camera,"captureSession").get(camera);
           if (session != lastSession) {
+            publish(lastSession,0);
             lastSession = session;highSamples=0;
             daylight.clear();
-            publish(null);
             consecutive = 0;
           }
           if(session==null || adapter.isCaptureInFlight())return;
           Field reference = field(camera,"aeTargetRawMean");
           float target = reference.getFloat(camera);
-          boolean portra=adapter.getActiveLookIndex()==PortraDaylight.STOCK
-                  && StillWorker.automaticPhoto(adapter.activity);
+          boolean adaptive=GlassTokens.prefs(adapter.activity).getBoolean(StillWorker.PREF,true);
           boolean blocked=adapter.getIntField("cameraMode",-1) != 0 || adapter.getFloatField("userEvStops",1f) != 0f
               || !field(camera,"manualAeActive").getBoolean(camera)
               || field(camera,"manualIso").getInt(camera) != 0
@@ -74,22 +75,24 @@ final class ExposureRecovery {
               || field(camera,"videoHold").getBoolean(camera)
               || field(camera,"videoMode").getBoolean(camera)
               || field(camera,"stackActive").getBoolean(camera);
-          if(blocked || !portra){
+          if(blocked || !adaptive){
             float restored=daylight.release(target);
             if(restored!=target)reference.setFloat(camera,restored);
-            publish(null);
+            publish(session,0);
             target=restored;
           }
           if(blocked){consecutive=highSamples=0;return;}
           float[] zones=(float[])field(camera,"zoneBuf").get(camera);
-          if(portra && System.nanoTime()-field(camera,"lastRawArrivalNs").getLong(camera)<500000000L){
+          if(adaptive){
+            long age=System.nanoTime()-field(camera,"lastRawArrivalNs").getLong(camera);
+            if(age<0 || age>=500000000L)zones=null;
             float next=daylight.update(target,zones,field(camera,"resultIso").getInt(camera),
                     field(camera,"resultExposureNs").getLong(camera));
             if(next!=target){
               reference.setFloat(camera,next);
-              Log.i("StudioMeter","Portra daylight "+target+" -> "+next+" clip="+zones[25]);
+              Log.i("StudioMeter","Film protection "+target+" -> "+next+" clip="+(zones==null || zones.length<26?-1:zones[25])+" amount="+daylight.amount());
             }
-            publish(daylight.active()?session:null);
+            publish(session,daylight.amount());
             if(daylight.active() || next!=target){consecutive=highSamples=0;return;}
           }
           boolean dark=target>0 && target<.022f && zones!=null && zones.length>=26

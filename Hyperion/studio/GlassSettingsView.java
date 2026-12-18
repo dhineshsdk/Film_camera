@@ -204,7 +204,7 @@ public final class GlassSettingsView extends FrameLayout {
               adapter.isCinemaZebra(),
               on -> adapter.setCinemaZebra(on)));
       sectionCard.addView(divider());
-      sectionCard.addView(switchRow("Low-light JPEG · Auto Photo",
+      sectionCard.addView(switchRow("Adaptive exposure & JPEG · Auto Photo",
           GlassTokens.prefs(activity).getBoolean(StillWorker.PREF,true),
           on -> GlassTokens.prefs(activity).edit().putBoolean(StillWorker.PREF,on).apply()));
       sectionCard.addView(divider());

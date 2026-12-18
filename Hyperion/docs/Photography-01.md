@@ -211,3 +211,25 @@ The JPEG stage verifies session and stock, then uses a monotone luminance curve 
 Measurements use the same window and wood regions as 8.2.7. The lower near-white share reflects both exposure and tone mapping. Samsung shows finer leaf detail. The tested Portra output retains a warmer rendering. Other scenes, skin tones and moving subjects require further evaluation.
 
 The physical stock-switch test restored the prior reference of 0.18864 for Ektar 100, Eterna 250D, Vision3 500T, Velvia 50 and Tri-X 400. Each saved with the new processing disabled. Returning to Portra activated 0.07490 and the daylight finish. All six files published. Battery temperature ended at 39.6 °C.
+
+### Studio 8.2.9 shared Film daylight
+
+This supersedes the 8.2.8 stock restriction. FilmExposure considers 25 RAW zones, highlight fraction and exposure time times ISO. Three qualifying samples engage protection. Four invalid or low-contrast samples release it. A changed external reference takes priority. The camera session publishes the exposure loss to the finder and the save worker snapshots it at dispatch. The manual and mode exclusions above still apply.
+
+The first shared pass raised Tri-X shadows too far and darkened Eterna. The revised pass limits the reduction to about one stop. FilmTone estimates the second percentile and median of the opaque graded image. These anchor a gradual shadow lift and limit it on bright grades. The three-row texture pass avoids smoothing across strong edges. The finder still uses an approximation. Film uses a single protected exposure and cannot reconstruct saturated RAW channels. Neutral HDR remains separate.
+
+S24+ backlit window, one JPEG per profile per build, same centered crop as above. The Samsung reference was taken between development runs. Daylight varied. The window metric is the fraction at or above luma 245, which is affected by the film shoulder and does not directly measure sensor clipping.
+
+| Profile | Window % 8.2.8 | Window % 8.2.9 | Wood 8.2.8 | Wood 8.2.9 |
+| --- | ---: | ---: | ---: | ---: |
+| Ektar 100 | 38.94 | 11.37 | 52.09 | 51.67 |
+| Eterna 250D | 16.75 | 0.00 | 63.55 | 41.60 |
+| Vision3 500T | 0.00 | 0.00 | 67.11 | 52.19 |
+| Velvia 50 | 84.66 | 43.11 | 77.28 | 59.14 |
+| Tri-X 400 | 22.97 | 0.06 | 64.47 | 67.34 |
+| Portra 400 | 7.12 | 12.78 | 59.81 | 56.80 |
+| Samsung Photo | — | 19.32 | — | 68.02 |
+
+All six reported the same protection strength (0.777). The logged finish step took 115–179 ms. Battery temperature was 38.5 °C at the end. This short run does not establish sustained thermal performance. Samsung retained stronger foliage color and edge contrast. Portra highlights regressed against the previous dedicated setting, Velvia retained bright areas and Eterna shadows remain dark. Next investigate blending multiple exposures before film rendering, with motion rejection and a single-frame fallback. Avoid adding stock-specific metering rules.
+
+Run checks/offline.ps1 for the scene controller, 1,024 fixed-scene curves and synthetic buffers graded with all 243 profiles. On a fixed backlit scene use the installed test runner with adb shell am instrument -w -e test stocks studio.checks/.OpticsRun to reproduce the six captures.

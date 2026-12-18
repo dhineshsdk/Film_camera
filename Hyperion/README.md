@@ -1,6 +1,6 @@
 # Magix photography development
 
-This folder contains the Studio 8.2.8 Java overrides, Android packaging tools and regression tests. The parent repository also contains an earlier Camera2/Vulkan codebase. Treat it as a separate implementation until native interfaces and image output have been compared. The Studio build does not compile those native sources.
+This folder contains the Studio 8.2.9 Java overrides, Android packaging tools and regression tests. The parent repository also contains an earlier Camera2/Vulkan codebase. Treat it as a separate implementation until native interfaces and image output have been compared. The Studio build does not compile those native sources.
 
 ## Neutral photo
 
@@ -10,9 +10,9 @@ Automatic Film and processed Neutral photos share light, exposure headroom and n
 
 Studio 8.2.7 resets tap metering after 3.5 seconds by explicitly sending zero-weight AF and AE regions. Processed Neutral modes sample the preview for bright windows and dark interiors. HDR uses a shorter highlight frame and blends aligned color in bright areas. See the daylight results in docs/Photography-01.md.
 
-## Portra 400 daylight
+## Adaptive Film daylight
 
-In automatic Photo with the still finish enabled, select Kodak Portra 400. Bright windows with a darker interior can activate RAW highlight protection. Studio meters before the original stock grade and lifts shadows on the graded JPEG master. The finder approximates the shadow lift. This path uses the Film sensor and renderer, separately from the four-frame Neutral HDR mode. Manual ISO or shutter, EV compensation, push, tap metering, exposure lock, video and stacks bypass the new adjustment.
+In automatic Photo, enable adaptive exposure and JPEG processing for any stock. Bright windows with a darker interior can activate RAW highlight protection. Studio meters before the original stock grade and uses the graded black level and median to lift shadows on the JPEG master. The finder approximates the shadow lift. This path uses the Film sensor and renderer, separately from the four-frame Neutral HDR mode. Manual ISO or shutter, EV compensation, push, tap metering, exposure lock, video and stacks bypass the new adjustment.
 
 ## Local build
 
