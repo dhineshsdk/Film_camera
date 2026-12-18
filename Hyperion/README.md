@@ -32,3 +32,5 @@ Run `./checks/offline.ps1` after building on the development PC. The full suite 
 Keep local captures, device traces, APKs, signing material and generated files outside Git.
 
 [Read the neutral capture audit and reproduction steps](docs/Photography-01.md).
+
+[Read the native Film engine audit and rebuild decisions](docs/Native-engine-audit.md).
