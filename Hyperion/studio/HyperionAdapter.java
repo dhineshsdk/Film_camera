@@ -45,6 +45,7 @@ public final class HyperionAdapter {
   public HyperionAdapter(Activity activity) {
     this.activity = activity;
     resolveReflection();
+    FilmHdr.install(this);
   }
 
   private void resolveReflection() {

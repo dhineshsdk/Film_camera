@@ -208,6 +208,10 @@ public final class GlassSettingsView extends FrameLayout {
           GlassTokens.prefs(activity).getBoolean(StillWorker.PREF,true),
           on -> GlassTokens.prefs(activity).edit().putBoolean(StillWorker.PREF,on).apply()));
       sectionCard.addView(divider());
+      sectionCard.addView(switchRow("Auto HDR · backlit stills (~2 s)",
+          GlassTokens.prefs(activity).getBoolean(FilmHdr.PREF,true),
+          on -> GlassTokens.prefs(activity).edit().putBoolean(FilmHdr.PREF,on).apply()));
+      sectionCard.addView(divider());
       boolean cropOn = GlassTokens.isCustomJpegCropVerified(activity);
       sectionCard.addView(
           switchRow(

@@ -251,7 +251,7 @@ public final class OpticsRun extends Sweep {
         }finally{disk.set(saver,worker);}
     }
 
-    private void stockSeries() throws Exception {
+    private void stockSeries(boolean verifyHdr) throws Exception {
         int saved=(int)field(a,"pickedLookIndex");
         Class<?> picker=Class.forName(ROOT+"MainActivity$LookPicked");
         Constructor<?> make=picker.getDeclaredConstructor(a.getClass());
@@ -267,6 +267,12 @@ public final class OpticsRun extends Sweep {
                     governor.getClass().getMethod("notifyInteraction").invoke(governor);});
                 Thread.sleep(1600);
                 shot(++seq,"film-"+id,clean,true);
+                if(verifyHdr){
+                    require((int)field(camera,"stackFrames")==4 && (int)field(camera,"stackPhase")==3,
+                            "Missing four-frame bracket");
+                    require(!(boolean)field(camera,"stackActive") && !(boolean)field(camera,"nightRestore")
+                            && (int)field(camera,"stackMode")==0,"HDR leaked into next shot");
+                }
             }
         }finally{
             ui(()->select.invoke(callback,saved));
@@ -329,7 +335,7 @@ public final class OpticsRun extends Sweep {
         try {
             String test=args.getString("test","");
             int n=Integer.parseInt(args.getString("count","1"));
-            require(test.equals("stocks") || test.equals("video") || test.equals("depth") || test.equals("meter") || test.equals("clean") || test.equals("lenses") || test.equals("effects") || test.equals("bypass"),"specify test");
+            require(test.equals("hdrStocks") || test.equals("stocks") || test.equals("video") || test.equals("depth") || test.equals("meter") || test.equals("clean") || test.equals("lenses") || test.equals("effects") || test.equals("bypass"),"specify test");
             require(n>=1 && n<=100 && (test.equals("clean") || (test.equals("depth") && n<=3) || n==1),"bad count");
             a=startActivitySync(new Intent().setClassName("com.s24film.studio",ROOT+"MainActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -347,7 +353,7 @@ public final class OpticsRun extends Sweep {
             }
             ui(this::setup);
             ui(()->governor.getClass().getMethod("notifyInteraction").invoke(governor));
-            if(test.equals("stocks")) stockSeries();
+            if(test.equals("stocks") || test.equals("hdrStocks")) stockSeries(test.equals("hdrStocks"));
             else if(test.equals("video")) video();
             else if(test.equals("depth")) {
                 Object cfg=config(0,false,false);

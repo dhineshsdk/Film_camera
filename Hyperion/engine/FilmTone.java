@@ -38,11 +38,19 @@ public final class FilmTone {
         seen=0;
         while(midpoint<255 && (seen+=histogram[midpoint])*2<count)midpoint++;
         float shadows=amount*Math.max(.25f,Math.min(1f,(156-midpoint)/72f));
+        // Bright-area occupancy controls the shoulder. Keep the grade's
+        // black and white endpoints and avoid opening an already bright scene.
+        int bright=0;
+        for(int i=195;i<256;i++)bright+=histogram[i];
+        float sky=amount*Math.min(1f,Math.max(0,180-midpoint)/65f)*Math.min(1f,bright*8f/Math.max(count,1));
+        float room=shadows*Math.min(1f,Math.max(0,95-midpoint)/55f);
         int[] lut=new int[256];
         for(int v=0;v<256;v++){
             float delta=CURVE[v]-v;
             float toe=Math.min(1f,Math.max(0,v-anchor)/22f);
-            lut[v]=v+Math.round(delta*(delta>0?shadows*toe:amount));
+            float lift=room*toe*Math.max(0,1-Math.abs(v-45)/90f)*10;
+            float shoulder=sky*Math.max(0,Math.min((v-150)/65f,(255-v)/40f))*10;
+            lut[v]=v+Math.round(delta*(delta>0?shadows*toe:amount)+lift-shoulder);
         }
         return lut;
     }
@@ -81,7 +89,7 @@ public final class FilmTone {
                 // Scale color differences around luminance. Keep the native
                 // stock's warm/cool balance, with a small boost in pale foliage.
                 int gain=256+Math.min(65,Math.max(0,out-v)*2);
-                if(v>160)gain+=Math.min(32,Math.min(v-160,255-v))*weight>>8;
+                if(v>150)gain+=Math.min(48,Math.min(v-150,255-v))*weight>>8;
                 rgba[k]=(byte)clamp(out+(((r-v)*gain+128)>>8));
                 rgba[k+1]=(byte)clamp(out+(((g-v)*gain+128)>>8));
                 rgba[k+2]=(byte)clamp(out+(((b-v)*gain+128)>>8));

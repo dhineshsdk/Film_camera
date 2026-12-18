@@ -1,6 +1,6 @@
 # Magix photography development
 
-This folder contains the Studio 8.2.9 Java overrides, Android packaging tools and regression tests. The parent repository also contains an earlier Camera2/Vulkan codebase. Treat it as a separate implementation until native interfaces and image output have been compared. The Studio build does not compile those native sources.
+This folder contains the Studio 8.3.0 Java overrides, Android packaging tools and regression tests. The parent repository also contains an earlier Camera2/Vulkan codebase. Treat it as a separate implementation until native interfaces and image output have been compared. The Studio build does not compile those native sources.
 
 ## Neutral photo
 
@@ -12,7 +12,7 @@ Studio 8.2.7 resets tap metering after 3.5 seconds by explicitly sending zero-we
 
 ## Adaptive Film daylight
 
-In automatic Photo, enable adaptive exposure and JPEG processing for any stock. Bright windows with a darker interior can activate RAW highlight protection. Studio meters before the original stock grade and uses the graded black level and median to lift shadows on the JPEG master. The finder approximates the shadow lift. This path uses the Film sensor and renderer, separately from the four-frame Neutral HDR mode. Manual ISO or shutter, EV compensation, push, tap metering, exposure lock, video and stacks bypass the new adjustment.
+In automatic Photo, enable adaptive exposure and JPEG processing for any stock. Bright windows with a darker interior can activate RAW highlight protection. Studio meters before the original stock grade and uses the graded black level and median to lift shadows on the JPEG master. The finder approximates the shadow lift. In Glass and Hybrid, the photo shutter automatically requests a native four-frame Film bracket on qualifying backlit scenes. Hold still for about two seconds. Disable Auto HDR in Glass settings for the faster protected single exposure. HDR requires adaptive exposure, a fresh sensor sample, an idle capture queue and thermal headroom. This path uses the Film sensor and renderer, separately from the four-frame Neutral HDR mode. Manual ISO or shutter, EV compensation, push, tap metering, exposure lock, video and stacks bypass the new adjustment.
 
 ## Local build
 

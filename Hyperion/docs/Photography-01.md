@@ -233,3 +233,23 @@ S24+ backlit window, one JPEG per profile per build, same centered crop as above
 All six reported the same protection strength (0.777). The logged finish step took 115–179 ms. Battery temperature was 38.5 °C at the end. This short run does not establish sustained thermal performance. Samsung retained stronger foliage color and edge contrast. Portra highlights regressed against the previous dedicated setting, Velvia retained bright areas and Eterna shadows remain dark. Next investigate blending multiple exposures before film rendering, with motion rejection and a single-frame fallback. Avoid adding stock-specific metering rules.
 
 Run checks/offline.ps1 for the scene controller, 1,024 fixed-scene curves and synthetic buffers graded with all 243 profiles. On a fixed backlit scene use the installed test runner with adb shell am instrument -w -e test stocks studio.checks/.OpticsRun to reproduce the six captures.
+
+### Studio 8.3.0 automatic Film HDR
+
+The recovered Film engine already contains a GPU stacker. Glass and Hybrid now use its HDR mode for protected backlit Auto Photo shutter clicks. It merges base, short (−2 EV), long (up to +2 EV) and return-to-base exposures before the native stock render. A one-shot restore flag returns control to the original capture mode. The shared graded finish uses bright-area occupancy and median brightness to adjust the shoulder and lower midtones. It preserves black and white endpoints. The finder remains an approximation.
+
+Auto HDR defaults on and requires adaptive exposure. It skips stale samples, exposures over 16 ms, thermal stage 2 or higher, eco mode, warm battery readings at 40.5 °C or above, manual overrides, exposure lock, tap metering, requested flash, timer, lab modes and explicit stacks. Turn off Auto HDR in Glass settings for action. The underlying stack takes about two seconds and moving subjects may ghost. Rapid queued shots and direct engine calls bypass the new shutter decision.
+
+On a fixed backlit scene, run the installed checks with adb shell am instrument -w -e test hdrStocks studio.checks/.OpticsRun. This saves six photos and checks bracket progression and reset. Confirm six GPU stack finish messages for four merged frames in the S24FilmVulkan log. All six completed on the S24+. Two Samsung Photo references bracketed the HDR tests. One JPEG per stock per version, using the preceding section's crops.
+
+| Stock | Window ≥245 % before / HDR | Wood mean before / HDR | Window edge contrast before / HDR | Wood high-frequency RMS before / HDR |
+| --- | --- | --- | --- | --- |
+| Ektar 100 | 12.14 / 5.30 | 52.91 / 64.95 | 7.69 / 10.86 | 6.12 / 1.34 |
+| Eterna 250D | 0 / 0.13 | 34.09 / 45.88 | 4.67 / 11.15 | 8.26 / 2.04 |
+| Vision3 500T | 0 / 0.01 | 55.63 / 65.20 | 4.74 / 10.55 | 11.77 / 1.90 |
+| Velvia 50 | 35.94 / 35.73 | 53.46 / 69.84 | 6.13 / 10.81 | 5.76 / 0.57 |
+| Tri-X 400 | 0.04 / 0.88 | 69.47 / 76.65 | 4.93 / 10.63 | 5.09 / 1.81 |
+| Portra 400 | 13.84 / 5.06 | 60.01 / 65.68 | 6.27 / 12.07 | 7.31 / 1.46 |
+| Samsung earlier / repeat | 16.52 / 16.85 | 68.84 / 67.98 | 19.61 / 19.37 | 3.21 / 3.32 |
+
+Wood variation uses the standard deviation of horizontal grayscale differences divided by sqrt(2) in x 260–479, y 1360–1619. Grain, texture, sharpness and noise all affect it. The result may include smoothing. Lighting varied. Samsung retained stronger foliage color and edge contrast. Median shutter-to-roll time increased from 1.13 to 3.25 s. Battery temperature reached 39 °C. Handheld motion, other devices and sustained thermal performance remain unverified.

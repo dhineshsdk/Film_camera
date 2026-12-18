@@ -55,6 +55,18 @@ public final class FilmExposureTest {
                 if(base>=34)require(lut[30]==30);
             }
         }
+        // Mixed backlight histograms exercise shoulder occupancy at fixed median.
+        byte[] mixed=new byte[13*16*4];
+        for(int sky=0;sky<=7;sky++){
+            for(int i=0;i<13*16;i++){
+                Arrays.fill(mixed,i*4,i*4+3,(byte)(i<sky*13?222:45));
+                mixed[i*4+3]=-1;
+            }
+            int[] curve=FilmTone.curve(mixed,13*16,1,1);
+            for(int i=1;i<256;i++)require(curve[i]>=curve[i-1]);
+            require(curve[0]==0 && curve[255]==255 && curve[45]>=76);
+            if(sky>=2)require(curve[215]<200);
+        }
         for(float bad:new float[]{Float.NaN,Float.POSITIVE_INFINITY,-.1f,1.1f}){
             z[25]=bad;
             for(int i=0;i<6;i++)require(meter.update(target,z,100,1000000)==target);
@@ -64,7 +76,7 @@ public final class FilmExposureTest {
         for(int j=3;j<texture.length;j+=4)texture[j]=-1;
         Arrays.fill(texture,48,51,(byte)12);
         FilmTone.finish(texture,5,5,1);
-        require(texture[44]==37 && texture[48]==25);
+        require(texture[44]==39 && texture[48]==26);
         byte[] warm={60,40,30,-1,80,60,50,100};
         FilmTone.finish(warm,2,1,1);
         require(warm[0]>warm[1] && warm[1]>warm[2] && warm[2]>30 && warm[4]==80 && warm[7]==100);
