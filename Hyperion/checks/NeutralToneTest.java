@@ -91,7 +91,24 @@ public class NeutralToneTest {
         Arrays.fill(white,(byte)255);
         for(int i=0;i<64;i++)shorter[i]=(byte)(i%2==0?150:210);
         check(studio.capture.HighlightFusion.recover(white,shorter,work,8,8)==64);
-        check((white[0]&255)<(white[1]&255) && white[64]==(byte)255);
+        check((white[0]&255)<(white[1]&255) && (white[64]&255)==231);
+        int[] meter=new int[1000];
+        Arrays.fill(meter,0x505050);
+        check(!PhotoPolicy.backlit(meter,false));
+        byte[] ramp=new byte[256];
+        for(int i=0;i<256;i++)ramp[i]=(byte)i;
+        studio.capture.HighlightFusion.liftShadows(ramp,256);
+        check(ramp[0]==0 && ramp[58]==69);
+        for(int i=1;i<256;i++){
+            check((ramp[i]&255)>=(ramp[i-1]&255));
+            if(i>=146)check((ramp[i]&255)==i);
+        }
+        Arrays.fill(meter,0,20,0xfafafa);
+        check(PhotoPolicy.backlit(meter,false));
+        Arrays.fill(meter,0,20,0xdcdcdc);
+        check(PhotoPolicy.backlit(meter,true) && !PhotoPolicy.backlit(meter,false));
+        Arrays.fill(meter,0xffffff);
+        check(!PhotoPolicy.backlit(meter,false));
         Arrays.fill(white,(byte)90);
         check(studio.capture.HighlightFusion.recover(white,shorter,work,8,8)==0);
         check(white[0]==90);

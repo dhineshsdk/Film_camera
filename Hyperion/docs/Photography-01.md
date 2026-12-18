@@ -169,3 +169,18 @@ Run python checks/compare_cabinet.py --hdr with local/hdr826 containing three nu
 All three HDR shots recorded 30.006 ms and 7.501 ms exposures at roughly ISO 515. Samsung used 10 ms at ISO 1600. Near-white counts reflect tone mapping and clipping. Luma variation includes movement and texture. Fusion reduced shadow luma variation but color variation rose and edge contrast fell. The short exposure preserves differences in the synthetic saturation test. The curtain crops show darker highlights, with some fine texture still appearing smoother than Samsung. Test moving subjects and daylight separately.
 
 At light thermal pressure, the S24+ now requests 24 fps while idle and resumes 15–30 fps on interaction. Higher pressure retains the lower idle range and single-frame fallback. Three separate HDR wake-ups measured 195, 188 and 174 ms to first exposure and 760, 644 and 616 ms to publication. The earlier 8.2.5 Fusion wake-up median was 340 ms at 15 fps. These are different capture modes and short tests. Battery temperature sampled before each new wake-up was 39.5, 39.5 and 39.6 °C. During initial baseline testing the phone reached 40.8 °C and the single-frame fallback engaged.
+
+### Studio 8.2.7 open-window daylight
+
+Galaxy S24+, rear 1×. Three automatic photographs per row. The Samsung repeats bracketed testing to track daylight changes. SDR crops were centered to 4000 × 2252. Wood spans x 90–689 and y 1100–1809. Window spans x 2550–2929 and y 200–1729. The last two columns measure standard deviation of horizontal luma differences and average max-minus-min RGB in the window. They are sensitive to focus, noise, foliage motion and sharpening. Neither indicates color accuracy or dynamic range in stops.
+
+| Mode | Wood luma | Window luma | Window ≥250 | Edge contrast | RGB spread |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Samsung before | 67.27 | 193.63 | 12.49% | 19.04 | 42.61 |
+| HDR 8.2.6 | 69.09 | 215.17 | 14.76% | 10.55 | 40.89 |
+| HDR 8.2.7 | 62.99 | 189.29 | 11.65% | 15.13 | 46.00 |
+| Samsung after | 70.73 | 193.21 | 12.38% | 20.19 | 41.77 |
+
+With the camera still, the older wardrobe tap sequence recorded ISO 100, 101 and 106 after approximately 1.5, 8 and 16 seconds, compared with ISO 48 before. In 8.2.7 the same sequence recorded 74, 36 and 36, compared with 36 before. A bright-window tap recorded 26, 36 and 37. The tap reset sends explicit zero-weight metering regions on supported cameras. First exposure after each tap retained spot metering.
+
+The processed Neutral preview samples a 96 × 72 image at most once per 1.1 seconds in bright active scenes. Separate enter and exit thresholds limit cycling. The device applied four negative compensation steps and recorded about 20 ms and 4 ms exposures for automatic HDR. Short-exposure luma and bounded chroma contributions restore some of the washed-out foliage. Samsung retained finer branches and the Studio wardrobe patch was darker. Median publication time was 739 ms. Moving subjects, skin tones and other handsets need separate validation. Film rendering is unchanged.

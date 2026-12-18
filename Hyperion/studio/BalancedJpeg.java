@@ -30,7 +30,7 @@ final class BalancedJpeg {
         return nv;
     }
     int write(ContentResolver resolver, Uri uri, Image image, TotalCaptureResult result, int angle,
-                      BlockingQueue<Image> extras,CompletableFuture<TotalCaptureResult> shortResult) throws IOException,InterruptedException {
+                      BlockingQueue<Image> extras,CompletableFuture<TotalCaptureResult> shortResult,boolean backlight) throws IOException,InterruptedException {
         int w=image.getWidth(),h=image.getHeight();
         long start=android.os.SystemClock.elapsedRealtime();
         byte[] nv=pack(image,0);
@@ -71,6 +71,7 @@ final class BalancedJpeg {
                 android.util.Log.w("StudioNeutral","No short exposure metadata",e);
             }
         }
+        if(backlight)studio.capture.HighlightFusion.liftShadows(nv,w*h);
         long merged=android.os.SystemClock.elapsedRealtime();
         NeutralTone.adaptive(nv,spare,w,h,detail,
                 Objects.requireNonNullElse(result.get(CaptureResult.SENSOR_SENSITIVITY),400),

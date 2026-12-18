@@ -18,6 +18,17 @@ public final class PhotoPolicy {
     public static float filmCeiling(int level,int iso){
         return .080f*(float)Math.pow(2,-reserve(level,iso));
     }
+    // Hysteresis keeps exposure compensation from turning itself on and off.
+    public static boolean backlit(int[] pixels,boolean active){
+        int white=0,shadow=0;
+        for(int p:pixels){
+            int y=(54*((p>>>16)&255)+183*((p>>>8)&255)+19*(p&255))>>8;
+            if(y>=(active?213:236))white++;
+            if(y<95)shadow++;
+        }
+        return pixels.length>0 && white*1000>=pixels.length*(active?8:16)
+                && shadow*100>=pixels.length*(active?8:15);
+    }
     public static boolean reduce(int status,int batteryTenths){
         return status>=2 || batteryTenths>=405;
     }

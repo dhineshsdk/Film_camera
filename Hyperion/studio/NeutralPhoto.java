@@ -39,7 +39,30 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     private Size buffer,jpeg;
     private boolean balanced,fusion,hdr,manualSensor;
     private long previewNs;
-    private int previewIso;
+    private int previewIso,backlightBias;
+    private boolean sampling,backlit,tapActive;
+    private long nextSample;
+    private final int[] meterPixels=new int[96*72];
+    private final Bitmap meter=Bitmap.createBitmap(96,72,Bitmap.Config.ARGB_8888);
+    private void meterScene(long now){
+        if(sampling || now<nextSample || thermal>=PowerManager.THERMAL_STATUS_MODERATE)return;
+        int token=epoch,gen=focusGeneration;
+        nextSample=now+1100;
+        sampling=true;
+        try{
+            PixelCopy.request(view,meter,code->{
+                sampling=false;
+                if(code!=PixelCopy.SUCCESS || token!=epoch || gen!=focusGeneration || busy || tapActive)return;
+                meter.getPixels(meterPixels,0,96,0,0,96,72);
+                boolean active=PhotoPolicy.backlit(meterPixels,backlit);
+                if(active!=backlit){
+                    backlit=active;
+                    previewLift.setBackgroundColor(active?0x13909090:((6*(scene+1))<<24)|0xb4b4b4);
+                    Log.i("StudioNeutral","backlight="+active);
+                }
+            },main);
+        }catch(IllegalArgumentException e){sampling=false;}
+    }
     private int bias,normalBias,heat,thermal,scene=3,candidate=-1,streak;
     private long interaction;
     private boolean slowed;
@@ -86,7 +109,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
         final CompletableFuture<TotalCaptureResult> result=new CompletableFuture<>();
         final java.util.concurrent.ArrayBlockingQueue<Image> extras=new java.util.concurrent.ArrayBlockingQueue<>(3);
         final CompletableFuture<TotalCaptureResult> shortResult=new CompletableFuture<>();
-        boolean bracket;
+        boolean bracket,backlight;
         volatile int recovered;
         boolean burst;
         int received;
@@ -236,6 +259,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 Size[] yuv=map.getOutputSizes(ImageFormat.YUV_420_888);
                 if(step!=null && step.floatValue()>0 && range!=null && yuv!=null &&
                         Arrays.asList(yuv).contains(jpeg) && jpeg.getWidth()*(long)jpeg.getHeight()<=13000000L){
+                    backlightBias=range.clamp(Math.round(-.45f/step.floatValue()));
                     normalBias=range.clamp(Math.round(-PhotoPolicy.reserve(3,400)/step.floatValue()));
                     bias=normalBias;
                     int[] caps=c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
@@ -286,7 +310,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
     public void surfaceChanged(SurfaceHolder h,int f,int w,int height){open();}
     public void surfaceDestroyed(SurfaceHolder h){close();}
     private void close(){
-        epoch++;opening=false;ready=false;previewNs=0;previewIso=0;
+        epoch++;opening=false;ready=false;previewNs=0;previewIso=0;backlit=tapActive=false;nextSample=focusStart=0;bias=normalBias;
         main.removeCallbacks(pace);slowed=false;streak=0;
         seeking=waiting=false;
         main.removeCallbacks(submitAfterFocus);
@@ -412,18 +436,20 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
             long now=SystemClock.elapsedRealtime();
             if(now-lastInfo>300 && iso!=null && ns!=null && ns>0){
                 lastInfo=now;
-                if(balanced && !busy && !seeking && !slowed && now-focusStart>3600){
+                if(balanced && !busy && !tapActive && !slowed && now-focusStart>700){
                     int light=PhotoPolicy.light(iso,ns);
-                    int desired=PhotoPolicy.reserve(light,iso)>0?normalBias:0;
+                    if(light<=1)meterScene(now);
+                    else backlit=false;
+                    int desired=backlit?backlightBias:PhotoPolicy.reserve(light,iso)>0?normalBias:0;
                     if(light!=candidate){candidate=light;streak=0;}
                     if(++streak>=3){
-                        if(scene!=light){
+                        if(scene!=light || (light>1 && bias==backlightBias)){
                             scene=light;
-                            previewLift.setBackgroundColor(((6*(scene+1))<<24)|0xb4b4b4);
+                            previewLift.setBackgroundColor(backlit?0x13909090:((6*(scene+1))<<24)|0xb4b4b4);
                         }
                         if(desired!=bias && (desired==0 || iso<1450) && (desired!=0 || iso>=1600 || iso*(ns*1e-9)<3.1)){
                             int previous=bias;
-                            bias=desired;
+                            bias=desired;Log.i("StudioNeutral","biasSteps="+bias+" backlit="+backlit);
                             try{
                                 auto(preview);
                                 session.setRepeatingRequest(preview.build(),feedback,main);
@@ -457,8 +483,15 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
             session.capture(preview.build(),null,main);
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
             if(tap==null){
-                preview.set(CaptureRequest.CONTROL_AF_REGIONS,null);
-                preview.set(CaptureRequest.CONTROL_AE_REGIONS,null);
+                // Removing a key may leave the last spot region in the camera HAL.
+                // A zero-weight region explicitly requests default scene metering.
+                Rect area=chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+                MeteringRectangle[] reset={new MeteringRectangle(area,0)};
+                if(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF)>0)preview.set(CaptureRequest.CONTROL_AF_REGIONS,reset);
+                if(chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE)>0)preview.set(CaptureRequest.CONTROL_AE_REGIONS,reset);
+                preview.set(CaptureRequest.CONTROL_AE_LOCK,false);
+                tapActive=false;
+                Log.i("StudioNeutral","restoring auto meter");
                 preview.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
                 ring.setVisibility(View.GONE);
             }else{
@@ -478,7 +511,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                     session.capture(preview.build(),null,main);
                     preview.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
                 }
-                main.postDelayed(resetFocus,3500);
+                tapActive=true;main.postDelayed(resetFocus,3500);
             }
             session.setRepeatingRequest(preview.build(),feedback,main);
         }catch(Exception e){seeking=false;ring.setVisibility(View.GONE);status("Focus unavailable");}
@@ -518,6 +551,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
             still.set(CaptureRequest.CONTROL_AE_REGIONS,preview.get(CaptureRequest.CONTROL_AE_REGIONS));
             shot.burst=fusion && Runtime.getRuntime().maxMemory()>=192L*1024*1024 &&
                 !PhotoPolicy.reduce(getSystemService(PowerManager.class).getCurrentThermalStatus(),heat);
+            shot.backlight=balanced && backlit && !tapActive;
             if(fusion && !shot.burst)status("Using one frame");
             CameraCaptureSession.CaptureCallback cb=new CameraCaptureSession.CaptureCallback(){
                 public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest q,TotalCaptureResult r){
@@ -539,7 +573,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
             if(shot.burst){
                 List<CaptureRequest> requests=new ArrayList<>(Collections.nCopies(3,request));
                 if(hdr && previewNs>0 && previewIso>0){
-                    long shorter=chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE).clamp(previewNs/4);
+                    long shorter=chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE).clamp(previewNs/(backlit?5:4));
                     if(shorter<=previewNs/2){
                         still.setTag(shot);
                         still.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
@@ -572,7 +606,7 @@ public final class NeutralPhoto extends Activity implements SurfaceHolder.Callba
                 if(!Objects.equals(r.get(CaptureResult.SENSOR_TIMESTAMP),image.getTimestamp()))
                     throw new IOException("Image timestamp mismatch");
                 shot.recovered=encoder.write(resolver,uri,image,r,shot.angle,shot.burst?shot.extras:null,
-                        shot.bracket?shot.shortResult:null);
+                        shot.bracket?shot.shortResult:null,shot.backlight);
             }else try(ParcelFileDescriptor fd=Objects.requireNonNull(resolver.openFileDescriptor(uri,"w"));
                      FileOutputStream out=new FileOutputStream(fd.getFileDescriptor())){
                 ByteBuffer jpegData=JpegPayload.primary(image.getPlanes()[0].getBuffer());
