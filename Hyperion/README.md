@@ -1,6 +1,6 @@
 # Magix photography development
 
-This folder contains the Studio 8.2.7 Java overrides, Android packaging tools and regression tests. The parent repository also contains an earlier Camera2/Vulkan codebase. Treat it as a separate implementation until native interfaces and image output have been compared. The Studio build does not compile those native sources.
+This folder contains the Studio 8.2.8 Java overrides, Android packaging tools and regression tests. The parent repository also contains an earlier Camera2/Vulkan codebase. Treat it as a separate implementation until native interfaces and image output have been compared. The Studio build does not compile those native sources.
 
 ## Neutral photo
 
@@ -9,6 +9,10 @@ In Glass Photo, tap the film name and choose Neutral. Shoot a rear 1× JPEG with
 Automatic Film and processed Neutral photos share light, exposure headroom and noise thresholds. Standard stays on the camera JPEG path. Neutral reduces preview frame rate when idle on supported devices. The first shot after idling can take longer. Fusion falls back to a single processed frame at moderate Android thermal pressure or a reported battery temperature of 40.5 °C or above.
 
 Studio 8.2.7 resets tap metering after 3.5 seconds by explicitly sending zero-weight AF and AE regions. Processed Neutral modes sample the preview for bright windows and dark interiors. HDR uses a shorter highlight frame and blends aligned color in bright areas. See the daylight results in docs/Photography-01.md.
+
+## Portra 400 daylight
+
+In automatic Photo with the still finish enabled, select Kodak Portra 400. Bright windows with a darker interior can activate RAW highlight protection. Studio meters before the original stock grade and lifts shadows on the graded JPEG master. The finder approximates the shadow lift. This path uses the Film sensor and renderer, separately from the four-frame Neutral HDR mode. Manual ISO or shutter, EV compensation, push, tap metering, exposure lock, video and stacks bypass the new adjustment.
 
 ## Local build
 

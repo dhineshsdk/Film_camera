@@ -184,3 +184,30 @@ Galaxy S24+, rear 1×. Three automatic photographs per row. The Samsung repeats 
 With the camera still, the older wardrobe tap sequence recorded ISO 100, 101 and 106 after approximately 1.5, 8 and 16 seconds, compared with ISO 48 before. In 8.2.7 the same sequence recorded 74, 36 and 36, compared with 36 before. A bright-window tap recorded 26, 36 and 37. The tap reset sends explicit zero-weight metering regions on supported cameras. First exposure after each tap retained spot metering.
 
 The processed Neutral preview samples a 96 × 72 image at most once per 1.1 seconds in bright active scenes. Separate enter and exit thresholds limit cycling. The device applied four negative compensation steps and recorded about 20 ms and 4 ms exposures for automatic HDR. Short-exposure luma and bounded chroma contributions restore some of the washed-out foliage. Samsung retained finer branches and the Studio wardrobe patch was darker. Median publication time was 739 ms. Moving subjects, skin tones and other handsets need separate validation. Film rendering is unchanged.
+
+### Studio 8.2.8 Portra daylight
+
+The open-window test exposed a problem before JPEG encoding. On the S24+ a four-point RAW target sweep produced the following measurements. Master values come from one RGB sample per 8 × 8 block of the native graded buffer before the still worker. JPEG figures use common 4000 × 2252 center crops. Individual frames have focus and scene variation.
+
+| ISO 400 exposure | Window master | Window JPEG | Wood JPEG | Window RGB spread |
+| --- | ---: | ---: | ---: | ---: |
+| 2.64 ms | 228.79 | 228.77 | 52.35 | 18.39 |
+| 2.10 ms | 226.21 | 226.26 | 41.14 | 20.13 |
+| 1.32 ms | 199.93 | 200.08 | 31.16 | 30.58 |
+| 1.05 ms | 187.29 | 187.44 | 24.34 | 33.41 |
+
+Implementation uses the second-brightest of 25 RAW zones, dark-zone count, clipping fraction and ISO-time product. Require three consecutive qualifying samples to reduce the reference and four samples to release on contrast loss. A single specular zone cannot trigger protection. The controller restores its own previous target only if nothing else changed it. It retains the original exposure controller, Portra renderer and ISO rating. This is highlight preservation in a metered Film capture. There is no separate short-frame merge on this path.
+
+The JPEG stage verifies session and stock, then uses a monotone luminance curve with fixed black and white. Three rolling rows separate fine grain from isolated shadow outliers. Color differences are scaled about luminance, preserving channel order. The preview overlay is approximate. The tests compare SDR renderings only. Gain-map appearance on an HDR display is unverified.
+
+| Three-shot reference | ISO | Exposure | Wood | Window | Window ≥245 | RGB spread | Edge contrast |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Samsung before | 108 | 5.56 ms | 72.10 | 195.69 | 18.65% | 44.77 | 19.81 |
+| Neutral HDR | 40 | 19.9 ms | 60.91 | 191.96 | 12.25% | 45.41 | 10.58 |
+| Portra 8.2.7 | 400 | 3.33 ms | 69.38 | 241.64 | 58.75% | 10.14 | 2.82 |
+| Portra 8.2.8 | 400 | 1.05 ms | 69.58 | 199.75 | 13.67% | 29.95 | 7.24 |
+| Samsung repeat | 80 | 5.56 ms | 68.32 | 192.71 | 16.78% | 43.95 | 19.60 |
+
+Measurements use the same window and wood regions as 8.2.7. The lower near-white share reflects both exposure and tone mapping. Samsung shows finer leaf detail. The tested Portra output retains a warmer rendering. Other scenes, skin tones and moving subjects require further evaluation.
+
+The physical stock-switch test restored the prior reference of 0.18864 for Ektar 100, Eterna 250D, Vision3 500T, Velvia 50 and Tri-X 400. Each saved with the new processing disabled. Returning to Portra activated 0.07490 and the daylight finish. All six files published. Battery temperature ended at 39.6 °C.
