@@ -2,7 +2,7 @@ param(
     [string]$Adb="$env:TEMP/film-tools/platform-tools/adb.exe",
     [ValidatePattern('^[a-zA-Z0-9_-]{1,40}$')][string]$Run=(Get-Date -Format 'yyyyMMdd-HHmmss'),
     [ValidateSet('single','auto','hdr')][string[]]$Modes=@('single','hdr'),
-    [switch]$Control,[switch]$Probe,[switch]$Export
+    [switch]$Control,[switch]$OriginalFinish,[switch]$Probe,[switch]$Export
 )
 $ErrorActionPreference="Stop"
 $PSNativeCommandUseErrorActionPreference=$true
@@ -18,10 +18,11 @@ try {
     $hash=(& $Adb shell sha256sum $apk.Substring(8)).Split()[0]
     if($hash -ne (Get-FileHash build/rawlab/RawLab.apk).Hash){throw 'Lab APK mismatch'}
     $inspect=if($Probe){'yes'}else{'no'}
+    $originalFlag=if($OriginalFinish){'yes'}else{'no'}
     $controlFlag=if($Control){'yes'}else{'no'}
     $flag=if($Export){'yes'}else{'no'}
     try {
-        & $Adb shell am instrument -w -e run $Run -e control $controlFlag -e probe $inspect -e modes ($Modes -join ',') -e export $flag "$pkg/studio.lab.RawLab" |
+        & $Adb shell am instrument -w -e run $Run -e control $controlFlag -e originalFinish $originalFlag -e probe $inspect -e modes ($Modes -join ',') -e export $flag "$pkg/studio.lab.RawLab" |
             Tee-Object "$out/events.log"
     } finally {
         & $Adb shell input keyevent KEYCODE_HOME

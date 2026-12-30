@@ -53,10 +53,56 @@ public class LabDex extends RewriterModule {
                 m.getAccessFlags(),m.getAnnotations(),m.getHiddenApiRestrictions(),impl);
         };
     }
+    static Set<String> api(ClassDef c){
+        var names=new HashSet<String>();
+        for(var m:c.getMethods())if((m.getAccessFlags()&2)==0)
+            names.add(m.getName()+m.getParameterTypes()+m.getReturnType()+"/"+(m.getAccessFlags()&9));
+        for(var f:c.getFields())if((f.getAccessFlags()&2)==0)
+            names.add(f.getName()+f.getType()+"/"+(f.getAccessFlags()&9));
+        return names;
+    }
+    static void verify(ZipFile apk,ZipFile lab)throws Exception{
+        var all=new HashMap<String,ClassDef>();
+        var counts=new HashMap<String,Integer>();
+        for(String file:List.of("classes.dex","classes2.dex")){
+            var d=new DexBackedDexFile(Opcodes.forApi(34),apk.getInputStream(apk.getEntry(file)).readAllBytes());
+            for(var c:d.getClasses())counts.merge(c.getType(),1,Integer::sum);
+        }
+        for(String file:List.of("classes.dex","classes2.dex","classes3.dex")){
+            var d=new DexBackedDexFile(Opcodes.forApi(34),lab.getInputStream(lab.getEntry(file)).readAllBytes());
+            for(var c:d.getClasses()){
+                String type=c.getType();
+                if(counts.containsKey(type)){
+                    if(counts.merge(type,-1,Integer::sum)<0)throw new IOException("Extra definition "+type);
+                }else if(all.containsKey(type))throw new IOException("Duplicate "+type);
+                all.putIfAbsent(type,c); // primary wins for pre-existing Studio overrides
+            }
+        }
+        for(var entry:counts.entrySet())if(entry.getValue()!=0)throw new IOException("Missing "+entry.getKey());
+        var orig=new DexBackedDexFile(Opcodes.forApi(34),apk.getInputStream(apk.getEntry("classes.dex")).readAllBytes());
+        for(var c:orig.getClasses()){
+            var replacement=all.get(c.getType());
+            if(replacement==null)throw new IOException("Missing "+c.getType());
+            var missing=api(c);
+            missing.removeAll(api(replacement));
+            if(!missing.isEmpty())throw new IOException(c.getType()+" incompatible "+missing);
+        }
+        System.out.println("Verified primary DEX interfaces and no added duplicates across "+all.size()+" types");
+    }
     public static void main(String[] args)throws Exception{
+        if(args.length==2){
+            try(var a=new ZipFile(args[0]);var b=new ZipFile(args[1])){verify(a,b);}
+            return;
+        }
         var patch=new LabDex();
         try(ZipFile z=new ZipFile(args[0])){
             var dex=new DexBackedDexFile(Opcodes.forApi(34),z.getInputStream(z.getEntry("classes2.dex")).readAllBytes());
+            var main=new DexBackedDexFile(Opcodes.forApi(34),z.getInputStream(z.getEntry("classes.dex")).readAllBytes());
+            var keep=new ArrayList<ClassDef>();
+            var omit=new HashSet<>(List.of("Lstudio/ShadowFinish;","Lcom/s24film/camera/PreviewBudget;"));
+            for(var cl:main.getClasses())if(!omit.remove(cl.getType()))keep.add(cl);
+            if(!omit.isEmpty())throw new IOException("Missing lab overrides "+omit);
+            DexPool.writeTo(args[2],new ImmutableDexFile(main.getOpcodes(),keep));
             DexPool.writeTo(args[1],new DexRewriter(patch).getDexFileRewriter().rewrite(dex));
         }
         if(patch.sites.size()!=5 || !patch.sites.contains("acquire"))throw new IOException("Unexpected lab call sites "+patch.sites);

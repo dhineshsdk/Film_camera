@@ -26,7 +26,7 @@ def summarize(folder, log):
             assert s["rawStamp"] == last["stamp"]
         result = dict(shot=f.stem, case=s["case"], stack=s["stack"], export=s["export"],
                       temp=s["temp"]/10, callbacks=len(rows),
-                      controller=s.get("controller","unknown"), dropped=s.get("dropped",""),
+                      finishPath=s.get("finishPath","unknown"), controller=s.get("controller","unknown"), dropped=s.get("dropped",""),
                       exact=sum(r["frame"] >= 0 for r in rows),
                       stampLagMs=(last["stamp"]-s["sensor"])/1e6,
                       preFinalMs=(last["start"]-s["press"])/1e6,

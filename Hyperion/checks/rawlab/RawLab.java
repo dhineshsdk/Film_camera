@@ -210,6 +210,7 @@ public final class RawLab extends Instrumentation {
                 check((boolean)get(camera,"manualAeActive"),"meter not ready");
                 camera.getClass().getMethod("setStackMode",int.class).invoke(camera,2);
             }
+            studio.FinishLab.path="unchanged";
             s.press=now();shot=s;
             check(button.performClick(),"rejected");
             s.info.put("stack",num("stackMode"));
@@ -226,6 +227,7 @@ public final class RawLab extends Instrumentation {
         if(mode.equals("hdr"))camera.getClass().getMethod("setStackMode",int.class).invoke(camera,0);
         Set<String> added=names();added.removeAll(before);
         check(added.size()==1,"JPEG count "+added.size());
+        s.info.put("finishPath",studio.FinishLab.path).put("originalFinish",studio.FinishLab.control);
         s.info.put("controller",s.controller).put("dropped",s.dropped);
         s.info.put("press",s.press).put("submit",s.submit).put("start",s.start).put("done",s.done)
             .put("roll",s.roll).put("jpeg",added.iterator().next()).put("callbacks",s.frames.size());
@@ -239,7 +241,7 @@ public final class RawLab extends Instrumentation {
         }
         write(new File(dir,s.id+".json"),s.info.toString().getBytes("UTF-8"));
     }
-    public void onCreate(Bundle b){args=b;start();}
+    public void onCreate(Bundle b){args=b;studio.FinishLab.control="yes".equals(b.getString("control")) || "yes".equals(b.getString("originalFinish"));start();}
     public void onStart(){
         int code=0;
         try{

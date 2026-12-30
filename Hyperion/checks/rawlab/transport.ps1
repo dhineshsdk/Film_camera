@@ -26,3 +26,4 @@ $flags=@('-target','aarch64-linux-android','-shared','-O2','-nostdlib','-ffreest
 & $zig cc @flags "$dir/vk.c" '-Wl,-soname,libvulkan.so' -o "$dir/libvulkan.so"
 & $zig cc @flags "$dir/c.c" '-Wl,-soname,libc.so' -o "$dir/libc.so"
 & $zig cc @flags "-I$dir" "-I$jdk/include" "-I$headers/include" checks/rawlab/transport.c "-L$dir" -lvulkan "$dir/libc.so" '-Wl,-soname,libtransport.so' -o "$dir/libtransport.so"
+& $zig cc @flags "-I$dir" "-I$jdk/include" checks/rawlab/finish.c "$dir/libc.so" '-Wl,-soname,libfinishlab.so' -o "$dir/libfinishlab.so"
