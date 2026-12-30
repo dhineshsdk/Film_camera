@@ -13,6 +13,9 @@ def summarize(folder, log):
     files = sorted(folder.glob("shot*.json"), key=lambda p:int(p.stem[4:]))
     lines = log.read_text().split("RAW ZSL ring buffer:")[-1] if log else ""
     masters = re.findall(r"Master still \d+x\d+ in (\d+) ms", lines)
+    jpeg = re.findall(r"LabJpeg: original=(true|false) input=(\d+) output=(\d+) encodeUs=(\d+) packUs=(\d+)",lines)
+    if jpeg and len(jpeg)!=len(files):
+        raise ValueError("Incomplete JPEG timings")
     finishes = re.findall(r"StudioStill: .*? ms=(\d+)", lines)
     if log and (len(masters) != len(files) or len(finishes) != len(files)):
         raise ValueError("Provide the complete matching process log, one master and finish per shot")
@@ -60,6 +63,12 @@ def summarize(folder, log):
                         result[f"phase{phase}ResponseMs"]=(first["start"]-ref)/1e6
                         result[f"phase{phase}HoldMs"]=(accepted[phase]["start"]-first["start"])/1e6
         if log:
+            if jpeg:
+                original, before, after, encode, pack = jpeg[i]
+                if s.get("originalJpeg") != (original=="true") or int(after)<int(before):
+                    raise ValueError("JPEG control or size mismatch")
+                result.update(bitmapEncodeMs=int(encode)/1000, jpegPackMs=int(pack)/1000,
+                              jpegBytes=int(after), originalJpeg=original)
             result.update(masterMs=int(masters[i]), finishMs=int(finishes[i]),
                           saveRemainderMs=result["workerMs"]-int(finishes[i]))
             encoded=re.search(re.escape(s["jpeg"])+r".*?encode\+write (\d+) ms",lines)

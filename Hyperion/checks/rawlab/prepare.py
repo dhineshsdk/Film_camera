@@ -1,4 +1,4 @@
-"""Build private lab copies of two classes and keep the production sources untouched."""
+"""Build private lab copies of three classes and keep the production sources untouched."""
 import sys
 from pathlib import Path
 
@@ -33,3 +33,23 @@ inject("PreviewBudget", "stride = !apex && idleAllowed && idleMs >= delay ? 2 : 
                 depthNs=Math.max(depthNs,stage>0 ? 260000000L : 140000000L);
             }
         }""")
+
+# Compile-only signature of the package-private method in the pinned secondary DEX.
+(out / "DngSaver.java").write_text("""package com.s24film.camera;
+class DngSaver {
+    static native byte[] injectExifInMemory(byte[] input, android.hardware.camera2.CaptureResult r, String stamp, int ei);
+}
+""", encoding="utf-8")
+
+pacer = out / "DepthPacer.java"
+text = Path("engine/DepthPacer.java").read_text(encoding="utf-8")
+marker = "long target=idle && !movie && !stacking ?"
+if text.count(marker)!=1:
+    raise ValueError("Unexpected pacing revision")
+pacer.write_text(text.replace(marker, """
+                boolean requested=idle && !studio.FinishLab.control &&
+                    ((java.util.concurrent.atomic.AtomicBoolean)get(type,"captureRequested").get(c)).get();
+                long target=IdleRaw.slow(idle,movie,stacking,requested) ?""")
+    .replace("if(idle && (get(type,", "if(!requested && idle && (get(type,")
+    .replace("Math.max(baseline,idleFloor(stage,sustained))",
+             "IdleRaw.interval(Math.max(baseline,idleFloor(stage,sustained)),stage,sustained,studio.FinishLab.control)"), encoding="utf-8")

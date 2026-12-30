@@ -4,6 +4,7 @@
 #include <jni.h>
 #include <vulkan/vulkan_core.h>
 #include <stdint.h>
+extern void *memcpy(void *,const void *,size_t);
 
 static uint32_t coherent(VkPhysicalDevice gpu, uint32_t mask) {
     VkPhysicalDeviceMemoryProperties props;
@@ -32,7 +33,8 @@ JNIEXPORT void JNICALL Java_studio_lab_Bracket_probe(JNIEnv* env,jclass cls,jobj
     VkInstanceCreateInfo ci={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
     VK(vkCreateInstance(&ci,0,&instance));
     uint32_t n=1;
-    VK(vkEnumeratePhysicalDevices(instance,&n,&gpu));
+    VkResult enumerate=vkEnumeratePhysicalDevices(instance,&n,&gpu);
+    if(enumerate!=VK_SUCCESS && enumerate!=VK_INCOMPLETE){result[1]=enumerate;goto done;}
     if(!gpu)goto done;
     result[0]=2;
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
@@ -40,7 +42,8 @@ JNIEXPORT void JNICALL Java_studio_lab_Bracket_probe(JNIEnv* env,jclass cls,jobj
     vkGetPhysicalDeviceProperties2(gpu,&properties);
     VkDeviceSize align=hp.minImportedHostPointerAlignment;
     result[2]=align;
-    if(!align)goto done;
+    int hasAlignment=align!=0;
+    if(!align)align=1;
     result[3]=(uintptr_t)host%align;
     VkDeviceSize bytes=length-length%align;
     result[4]=bytes;result[5]=length-bytes;
@@ -58,7 +61,15 @@ JNIEXPORT void JNICALL Java_studio_lab_Bracket_probe(JNIEnv* env,jclass cls,jobj
     ext.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     vkGetPhysicalDeviceExternalBufferProperties(gpu,&ext,&bp);
     result[10]=bp.externalMemoryProperties.externalMemoryFeatures;
-    if(!(result[6]&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)||result[3]||!bytes||length-bytes>65536)goto done;
+    // A RAW_SENSOR image is not a BLOB. Do not bind an opaque AHB as a buffer.
+    // If host import is unavailable, verify the full staging upload instead.
+    int direct=hasAlignment && (result[6]&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) &&
+               !result[3] && bytes && length-bytes<=65536 && !(bytes%4);
+#ifdef _WIN32
+    // Desktop replay uses a Java-owned direct buffer, never foreign camera memory.
+    direct=0;
+#endif
+    if(!direct)bytes=length;
     result[0]=3;
     VkQueueFamilyProperties families[32];
     n=32;vkGetPhysicalDeviceQueueFamilyProperties(gpu,&n,families);
@@ -69,30 +80,36 @@ JNIEXPORT void JNICALL Java_studio_lab_Bracket_probe(JNIEnv* env,jclass cls,jobj
     VkDeviceQueueCreateInfo queueInfo={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,.queueFamilyIndex=q,.queueCount=1,.pQueuePriorities=&priority};
     const char* extension=VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
     VkDeviceCreateInfo dc={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.queueCreateInfoCount=1,.pQueueCreateInfos=&queueInfo,
-        .enabledExtensionCount=1,.ppEnabledExtensionNames=&extension};
+        .enabledExtensionCount=direct?1:0,.ppEnabledExtensionNames=&extension};
     VK(vkCreateDevice(gpu,&dc,0,&device));
     VkQueue queue;
     vkGetDeviceQueue(device,q,0,&queue);
     PFN_vkGetMemoryHostPointerPropertiesEXT get=(PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(device,"vkGetMemoryHostPointerPropertiesEXT");
-    if(!get)goto done;
+    if(direct && !get)goto done;
     result[0]=4;
     VkMemoryHostPointerPropertiesEXT hostProps={.sType=VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    VK(get(device,type,host,&hostProps));
+    if(direct){VK(get(device,type,host,&hostProps));}
     result[7]=hostProps.memoryTypeBits;
     VkExternalMemoryBufferCreateInfo eb={.sType=VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,.handleTypes=type};
-    VkBufferCreateInfo bc={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=bytes,.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT,.pNext=&eb};
+    VkBufferCreateInfo bc={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=bytes,.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT,.pNext=direct?&eb:0};
     VK(vkCreateBuffer(device,&bc,0,&src));
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(device,src,&req);
-    uint32_t mem=coherent(gpu,req.memoryTypeBits&hostProps.memoryTypeBits);
-    if(mem==UINT32_MAX || req.size>bytes)goto done;
+    uint32_t mem=coherent(gpu,req.memoryTypeBits&(direct?hostProps.memoryTypeBits:UINT32_MAX));
+    if(mem==UINT32_MAX || (direct && req.size>bytes))goto done;
     result[0]=5;
     VkMemoryDedicatedAllocateInfo ded={.sType=VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,.buffer=src};
     VkImportMemoryHostPointerInfoEXT imp={.sType=VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
         .pNext=&ded,.handleType=type,.pHostPointer=host};
-    VkMemoryAllocateInfo alloc={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=bytes,.memoryTypeIndex=mem,.pNext=&imp};
+    VkMemoryAllocateInfo alloc={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=direct?bytes:req.size,.memoryTypeIndex=mem,.pNext=direct?&imp:0};
     VK(vkAllocateMemory(device,&alloc,0,&in));
     VK(vkBindBufferMemory(device,src,in,0));
+    if(!direct){
+        void* staging=0;
+        VK(vkMapMemory(device,in,0,length,0,&staging));
+        memcpy(staging,host,(size_t)length);
+        vkUnmapMemory(device,in);
+    }
     result[0]=6;
     bc.pNext=0;bc.size=length;bc.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     VK(vkCreateBuffer(device,&bc,0,&dst));
@@ -121,7 +138,7 @@ JNIEXPORT void JNICALL Java_studio_lab_Bracket_probe(JNIEnv* env,jclass cls,jobj
     VK(vkMapMemory(device,out,0,length,0,&mapped));
     result[0]=8;
     for(jlong i=0;i<length;i++)if(host[i]!=((uint8_t*)mapped)[i])result[8]++;
-    if(!result[8])result[0]=9;
+    if(!result[8])result[0]=direct?9:10;
 done:
     if(mapped)vkUnmapMemory(device,out);
     if(pool)vkDestroyCommandPool(device,pool,0);

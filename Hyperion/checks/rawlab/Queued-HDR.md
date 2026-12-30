@@ -29,7 +29,7 @@ python checks/rawlab/compare.py local/rawlab/controlA local/rawlab/fastA local/r
 ./checks/rawlab/run.ps1 -Probe -Run transportA -Modes single,hdr
 ```
 
-Allow the phone to cool between sequences. Use the same scene and the crop coordinates in quality.py. Control bypasses the scheduler within the lab package. The first pre-change lab comparison used a separate archived control APK. Probe output contains stage, VkResult, alignment, pointer offset, aligned bytes, trailing bytes, foreign flags, memory mask, mismatch count, DMA transfer flags and DMA storage flags. Only stage 9 indicates verified byte transfer.
+Allow the phone to cool between sequences. Use the same scene and the crop coordinates in quality.py. Control bypasses the scheduler within the lab package. The first pre-change lab comparison used a separate archived control APK. Probe output contains stage, VkResult, alignment, pointer offset, aligned bytes, trailing bytes, foreign flags, memory mask, mismatch count, DMA transfer flags and DMA storage flags. Stage 9 indicates verified foreign import with a separately uploaded tail. Stage 10 indicates a verified staging copy.
 
 ## Fixed indoor S24+ comparison
 

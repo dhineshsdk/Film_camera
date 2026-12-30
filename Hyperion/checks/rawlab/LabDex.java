@@ -14,21 +14,47 @@ import com.android.tools.smali.dexlib2.rewriter.*;
 import com.android.tools.smali.dexlib2.writer.pool.DexPool;
 
 /** Route camera call sites in the audited lab copy through Java adapters.
- * The original native stack, merge, render, and save implementations stay intact. */
+ * The original native stack, merge, render, JPEG encoder and publication remain intact. */
 public class LabDex extends RewriterModule {
     static final String LAB="Lstudio/lab/Bracket;", CAM="Lcom/s24film/camera/CameraEngine;";
+    static final String STREAM="Ljava/io/ByteArrayOutputStream;", PKG="Lcom/s24film/camera/",
+        BLOCKS=PKG+"JpegBlocks;", SAVER=PKG+"DngSaver;";
     final Set<String> sites=new HashSet<>();
     public Rewriter<Method> getMethodRewriter(Rewriters rw){
         return m->{
             boolean image=m.getDefiningClass().equals(CAM.replace(";","$ImageListener;")) && m.getName().equals("onImageAvailable");
             boolean hdr=m.getDefiningClass().equals(CAM) && m.getName().equals("hdrStep");
             boolean open=m.getDefiningClass().equals(CAM) && m.getName().equals("openCameraInternal");
-            if(!image && !hdr && !open)return m;
+            boolean save=m.getDefiningClass().equals(PKG+"DngSaver$SaveTask;") && m.getName().equals("run");
+            if(!image && !hdr && !open && !save)return m;
             var body=m.getImplementation();
             List<Instruction> code=new ArrayList<>();
             for(Instruction i:body.getInstructions()){
                 Instruction out=i;
+                if(save && i instanceof Instruction21c r && i.getOpcode()==Opcode.NEW_INSTANCE &&
+                   r.getReference().toString().equals(STREAM)){
+                    sites.add("new"+code.size());
+                    out=new ImmutableInstruction21c(Opcode.NEW_INSTANCE,r.getRegisterA(),new ImmutableTypeReference(BLOCKS));
+                }
                 if(i instanceof ReferenceInstruction ref && ref.getReference() instanceof MethodReference f){
+                    if(save && i instanceof Instruction35c r){
+                        MethodReference target=null;
+                        Opcode op=Opcode.INVOKE_STATIC;
+                        if(f.toString().equals(STREAM+"-><init>(I)V")){
+                            op=Opcode.INVOKE_DIRECT;
+                            target=new ImmutableMethodReference(BLOCKS,"<init>",List.of("I"),"V");
+                        }else if(f.toString().equals(STREAM+"->toByteArray()[B")){
+                            target=new ImmutableMethodReference(BLOCKS,"defer",List.of(STREAM),STREAM);
+                        }else if(f.toString().equals(SAVER+"->injectExifInMemory([BLandroid/hardware/camera2/CaptureResult;Ljava/lang/String;I)[B")){
+                            target=new ImmutableMethodReference(PKG+"JpegSave;","pack",List.of(STREAM,
+                                "Landroid/hardware/camera2/CaptureResult;","Ljava/lang/String;","I"),"[B");
+                        }
+                        if(target!=null){
+                            sites.add(target.getName()+code.size());
+                            out=new ImmutableInstruction35c(op,r.getRegisterCount(),r.getRegisterC(),r.getRegisterD(),
+                                r.getRegisterE(),r.getRegisterF(),r.getRegisterG(),target);
+                        }
+                    }
                     if(open && f.getName().equals("setOnImageAvailableListener") && i instanceof Instruction35c r){
                         sites.add("listener"+code.size());
                         out=new ImmutableInstruction35c(Opcode.INVOKE_STATIC,3,r.getRegisterC(),r.getRegisterD(),r.getRegisterE(),0,0,
@@ -99,12 +125,12 @@ public class LabDex extends RewriterModule {
             var dex=new DexBackedDexFile(Opcodes.forApi(34),z.getInputStream(z.getEntry("classes2.dex")).readAllBytes());
             var main=new DexBackedDexFile(Opcodes.forApi(34),z.getInputStream(z.getEntry("classes.dex")).readAllBytes());
             var keep=new ArrayList<ClassDef>();
-            var omit=new HashSet<>(List.of("Lstudio/ShadowFinish;","Lcom/s24film/camera/PreviewBudget;"));
+            var omit=new HashSet<>(List.of("Lstudio/ShadowFinish;","Lcom/s24film/camera/PreviewBudget;","Lcom/s24film/camera/DepthPacer;","Lcom/s24film/camera/DepthPacer$$ExternalSyntheticLambda0;"));
             for(var cl:main.getClasses())if(!omit.remove(cl.getType()))keep.add(cl);
             if(!omit.isEmpty())throw new IOException("Missing lab overrides "+omit);
             DexPool.writeTo(args[2],new ImmutableDexFile(main.getOpcodes(),keep));
             DexPool.writeTo(args[1],new DexRewriter(patch).getDexFileRewriter().rewrite(dex));
         }
-        if(patch.sites.size()!=5 || !patch.sites.contains("acquire"))throw new IOException("Unexpected lab call sites "+patch.sites);
+        if(patch.sites.size()!=9 || !patch.sites.contains("acquire"))throw new IOException("Unexpected lab call sites "+patch.sites);
     }
 }
