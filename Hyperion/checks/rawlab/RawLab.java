@@ -50,7 +50,8 @@ public final class RawLab extends Instrumentation {
         String id;
         boolean export;
         long press,submit,start,done,roll;
-        int counter;
+        int counter,dropped;
+        String controller="native";
         byte[] pixels;
         JSONObject info=new JSONObject();
         CountDownLatch saved=new CountDownLatch(1);
@@ -151,6 +152,7 @@ public final class RawLab extends Instrumentation {
                 try{return m.invoke(target,params);}catch(InvocationTargetException e){throw e.getCause();}
             });
     }
+    Bracket bracket;
     void attach()throws Exception{
         session=get(camera,"captureSession");
         check(session!=null,"camera unavailable");
@@ -164,7 +166,8 @@ public final class RawLab extends Instrumentation {
         inner=(ExecutorService)get(worker,"delegate");
         field(worker,"delegate").set(worker,wrap(inner,true));
         field(saver,"diskExecutor").set(saver,wrap(outer,false));
-        reader.setOnImageAvailableListener(this::frame,handler);
+        bracket=new Bracket(this);
+        reader.setOnImageAvailableListener("yes".equals(args.getString("control"))?this::frame:bracket::receive,handler);
     }
     int guard()throws Exception{
         int t=a.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED)).getIntExtra("temperature",999);
@@ -192,8 +195,10 @@ public final class RawLab extends Instrumentation {
             gov.getClass().getMethod("notifyInteraction").invoke(gov);
         });
         Thread.sleep(1400);
+        long until=now()+3000000000L;
+        while(now()<until && now()-lng("lastRawArrivalNs")>=500000000L)Thread.sleep(50);
         sync(ui,()->{
-            s.info.put("temp",guard()).put("case",mode).put("export",export).put("id",s.id)
+            s.info.put("control","yes".equals(args.getString("control"))).put("temp",guard()).put("case",mode).put("export",export).put("id",s.id)
                 .put("target",get(camera,"aeTargetRawMean")).put("fps",get(camera,"currentCameraFps"))
                 .put("camera",get(a,"currentCameraId"));
             check(now()-lng("lastRawArrivalNs")<500000000L,"stale RAW");
@@ -221,6 +226,7 @@ public final class RawLab extends Instrumentation {
         if(mode.equals("hdr"))camera.getClass().getMethod("setStackMode",int.class).invoke(camera,0);
         Set<String> added=names();added.removeAll(before);
         check(added.size()==1,"JPEG count "+added.size());
+        s.info.put("controller",s.controller).put("dropped",s.dropped);
         s.info.put("press",s.press).put("submit",s.submit).put("start",s.start).put("done",s.done)
             .put("roll",s.roll).put("jpeg",added.iterator().next()).put("callbacks",s.frames.size());
         report("SHOT "+s.info);
@@ -275,6 +281,7 @@ public final class RawLab extends Instrumentation {
                 if(handler!=null)sync(handler,()->{
                     if(outer!=null)field(saver,"diskExecutor").set(saver,outer);
                     if(inner!=null)field(worker,"delegate").set(worker,inner);
+                    if(bracket!=null)bracket.close();
                     if(original!=null)reader.setOnImageAvailableListener(original,handler);
                 });
             }catch(Exception e){report("detach "+e);}

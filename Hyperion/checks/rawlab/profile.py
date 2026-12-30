@@ -26,6 +26,7 @@ def summarize(folder, log):
             assert s["rawStamp"] == last["stamp"]
         result = dict(shot=f.stem, case=s["case"], stack=s["stack"], export=s["export"],
                       temp=s["temp"]/10, callbacks=len(rows),
+                      controller=s.get("controller","unknown"), dropped=s.get("dropped",""),
                       exact=sum(r["frame"] >= 0 for r in rows),
                       stampLagMs=(last["stamp"]-s["sensor"])/1e6,
                       preFinalMs=(last["start"]-s["press"])/1e6,
@@ -46,7 +47,7 @@ def summarize(folder, log):
             result.update(resolved=len(resolved), changed=sum(map(differs,resolved)),
                           accepted=len(accepted), matchedAccepted=sum(r in resolved for r in accepted),
                           changedAccepted=sum(differs(r) for r in accepted if r in resolved))
-            if s["stack"]==2 and len(resolved)==len(rows):
+            if s["stack"]==2 and len(resolved)==len(rows) and (s.get("controller")=="native" or ("controller" not in s and len(rows)>5)):
                 for phase in (1,2,3):
                     frames=[r for r in rows if r["phase"]==phase]
                     # Phase change happens inside the previous accepted callback.
